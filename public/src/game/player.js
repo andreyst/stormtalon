@@ -12,6 +12,7 @@ const JET_POSE = { hx: 1.48, kx: 0.1, fx: 1.25, roll: 0 };
 const STAND = 5.25;
 const ZOOM = [0, 22, 9];                    // field of view, degrees, at each zoom step (0: the normal view)
 export const ZOOM_X = [1, 3, 7];
+const SKID = 46;                             // metres a second: faster than this over the ground and the feet slide
 const MORTAR = { min: 30, max: 900 };       // the mortar's shortest and longest throw, metres
 const MAX = { hp: 1000, shield: 320, energy: 100, hammer: 24, bombs: 12, missiles: 16 };
 
@@ -123,7 +124,9 @@ export class Player {
     if (I.hit('KeyE') || I.hit('Tab')) this.toggle();
     // Sprint does not carry over as afterburner when the machine changes shape, nor the other way.
     if (this.mode !== this.lastMode) { this.lastMode = this.mode; if (I.cancelBoost) I.cancelBoost(); }
-    this.m = clamp(this.m + (this.mode === 'jet' ? dt : -dt) / 0.75, 0, 1);
+    // The legs come down faster when the ground is close, so a landing is met on its feet.
+    const low = this.pos.y - this.surface(this.pos.x, this.pos.z) < STAND + 8;
+    this.m = clamp(this.m + (this.mode === 'jet' ? dt / 0.75 : -dt / (low ? 0.35 : 0.75)), 0, 1);
 
     if (this.mode === 'jet') this.fly(dt); else this.walk(dt);
 
@@ -174,8 +177,19 @@ export class Player {
     const top = (sprint ? 22 : 12.5) * (wading ? 0.55 : 1) * (fwd < 0 ? 0.7 : 1);
     // Sprinting runs flat out whatever the stick's deflection.
     if (sprint && wl < 1) { wx /= wl; wz /= wl; }
-    const rate = this.grounded ? 5.5 : 1.3;
+    // Landing at speed, the machine cannot stop dead: it runs the speed off, and the faster it came in the
+    // further it runs. `over` is how much faster it is going than its legs can carry it; the grip on the
+    // ground eases off smoothly with it. Above SKID the feet cannot keep up at all and it slides, shedding
+    // speed quickly in a cloud of dust.
+    const hs = Math.hypot(v.x, v.z), over = Math.max(0, hs - top);
+    const rate = this.grounded ? 5.5 / (1 + over * 0.22) : 1.3;
     if (this.grounded || wl > 0) { v.x = damp(v.x, wx * top, rate, dt); v.z = damp(v.z, wz * top, rate, dt); }
+    if (this.grounded && hs > SKID) {
+      const k = (SKID + (hs - SKID) * Math.exp(-3 * dt)) / hs; v.x *= k; v.z *= k;
+      this.skidT = (this.skidT || 0) + dt;
+      if (this.skidT > 0.05) { this.skidT = 0; if (ground < 0.3) fx.splash(p.x, p.z, 3); else fx.dust(p.x - sy * 2, ground, p.z - cy * 2, 2.5 + hs * 0.03, 2); }
+    }
+    this.runout = this.grounded ? over : 0;
 
     // Jump jets: hold to climb, burning energy.
     const thrust = I.down('Space') && this.energy > 0;
@@ -196,22 +210,26 @@ export class Player {
     p.x = clamp(nx, -3150, 3150); p.z = clamp(nz, -3150, 3150);
     const g2 = this.surface(p.x, p.z), rest = g2 + STAND;
     if (this.grounded) {
-      const y = this.gait.update(dt, p.x, p.z, this.yaw, v.x, v.z, this.surface, (l) => {
+      // The legs run as fast as legs can; anything beyond that is slide.
+      const gs = Math.hypot(v.x, v.z), gk = gs > 24 ? 24 / gs : 1;
+      const y = this.gait.update(dt, p.x, p.z, this.yaw, v.x * gk, v.z * gk, this.surface, (l) => {
         const wet = l.pos.y < 0.3;
         if (wet) fx.splash(l.pos.x, l.pos.z, 1.6); else fx.dust(l.pos.x, l.pos.y, l.pos.z, 1.5, 2);
         w.audio.step(l.pos.x, l.pos.y, l.pos.z, 1);
         this.camKick += 0.05;
       });
-      p.y = damp(p.y, y, 14, dt); v.y = 0;
+      this.crouch = damp(this.crouch || 0, 0, 4.5, dt);
+      p.y = damp(p.y, y - this.crouch, 14, dt); v.y = 0;
       this.energy = Math.min(MAX.energy, this.energy + 9.5 * dt);
     } else {
       p.y += v.y * dt;
       if (p.y <= rest && v.y <= 0) {
         // Landing.
         const hard = -v.y;
-        if (hard > 34) this.hurt((hard - 34) * 9, null);
+        if (hard > 48) this.hurt(Math.min((hard - 48) * 4, 220), null);
         if (hard > 8) { fx.dust(p.x, g2, p.z, 3 + hard * 0.2, 8); w.audio.step(p.x, p.y, p.z, 2 + hard * 0.1); fx.shake = Math.min(1.2, fx.shake + hard * 0.02); if (g2 < 0.3) fx.splash(p.x, p.z, 5); }
-        p.y = rest - Math.min(1.1, hard * 0.04); v.y = 0; this.grounded = true; this.gait.plant(p.x, p.z, this.yaw, this.surface);
+        // It lands crouched, and rises as the legs take the weight.
+        p.y = clamp(p.y, rest - 1.9, rest - Math.min(1.1, hard * 0.04)); v.y = 0; this.grounded = true; this.crouch = rest - p.y; this.gait.plant(p.x, p.z, this.yaw, this.surface);
       }
       this.energy = Math.min(MAX.energy, this.energy + (thrust ? 0 : 2.5) * dt);
     }
@@ -226,8 +244,9 @@ export class Player {
     this.speed = Math.hypot(v.x, v.z);
     // Lean into the motion a little; the hull pitches with the aim so the guns can bear.
     const f = v.x * sy + v.z * cy, s = v.x * cy - v.z * sy;
-    this.pitch = damp(this.pitch, -this.aimPitch * 0.55 + f * 0.004 + (this.grounded ? 0 : 0.06), 8, dt);
-    this.roll = damp(this.roll, -s * 0.006, 6, dt);
+    // Running a landing off, it leans back against the speed.
+    this.pitch = damp(this.pitch, -this.aimPitch * 0.55 + clamp(f, -24, 24) * 0.004 - Math.min(0.22, (this.runout || 0) * 0.006) + (this.grounded ? 0 : 0.06), 8, dt);
+    this.roll = damp(this.roll, -clamp(s, -24, 24) * 0.006, 6, dt);
   }
 
   // ---- Jet -------------------------------------------------------------------------------------
@@ -272,11 +291,11 @@ export class Player {
     // Touching down turns the Talon back into a walker; hitting hard hurts.
     const g = this.surface(p.x, p.z);
     if (p.y < g + 3.2) {
-      const sink = -v.y, slam = Math.max(0, sink - 30) * 7 + Math.max(0, sp - 150) * 2;
-      if (slam > 0) this.hurt(slam, null);
-      p.y = g + 3.3; v.y = Math.max(v.y, 4);
-      const hs = Math.min(40, Math.hypot(v.x, v.z)); const hl = Math.hypot(v.x, v.z) || 1;
-      v.x *= hs / hl; v.z *= hs / hl;
+      // Only a steep, fast arrival hurts, and never more than a fifth of the armour. The speed over the
+      // ground is kept: the walker runs it off (see walk()).
+      const sink = -v.y, slam = Math.max(0, sink - 48) * 4 + Math.max(0, sp - 190);
+      if (slam > 0) this.hurt(Math.min(slam, 220), null);
+      p.y = g + 3.3; v.y = Math.max(v.y, 2);
       this.mode = 'walk'; w.audio.ui('morph');
       w.fx.dust(p.x, g, p.z, 6, 10); if (g < 0.3) w.fx.splash(p.x, p.z, 6);
     }
