@@ -79,9 +79,8 @@ async function main() {
     box.innerHTML = '';
     MISSIONS.forEach((m, i) => {
       const b = document.createElement('button');
-      // Nothing is locked: some browsers forget the save (a game framed in another site on an iPhone, a new
-      // device), and that must not send anyone back to mission one.
-      b.className = 'mission' + (i === done ? ' next' : '');
+      // Missions unlock in order (the owner's choice, 2026-12-27). `?all` opens every one, for testing.
+      b.className = 'mission' + (i === done ? ' next' : ''); b.disabled = i > done && !P.has('all');
       b.innerHTML = `<span class="n">${i + 1}</span><span><div class="t"></div><div class="p"></div></span><span class="s">${i < done ? 'DONE' : i === done ? 'NEXT' : ''}</span>`;
       b.querySelector('.t').textContent = m.title; b.querySelector('.p').textContent = m.place;
       b.onclick = () => { audio.start(); audio.ui('click'); if (m === def) brief(); else go(m.id); };
