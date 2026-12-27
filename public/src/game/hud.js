@@ -164,9 +164,25 @@ export class Hud {
       if (!tgt.invulnerable) this.bar(cx - tw, ty + 8 * s, tw * 2, this.touch ? 7 : 9, tgt.hp / tgt.maxHp, COL[tgt.team]);
       this.text(Math.round(player.aimDist) + ' m', cx + 20, cy + 30, 12, 'rgba(255,255,255,0.7)');
     }
-    // Where bombs would fall.
-    if (jet && this.project(cam, player.bombAt.x, player.bombAt.y, player.bombAt.z, p)) {
-      g.strokeStyle = '#ffd34d'; g.lineWidth = 1.5; g.beginPath(); g.arc(p.x, p.y, 9, 0, 6.283); g.moveTo(p.x - 14, p.y); g.lineTo(p.x + 14, p.y); g.stroke();
+    // Bomb sight: an outline of the blast on the ground where a bomb released now would land, joined to
+    // the crosshair by a faint line, with the seconds it would take to fall.
+    if (jet) {
+      const B = player.bombAt, on = this.project(cam, B.x, B.y, B.z, p) && p.y < h - 6 && p.x > 0 && p.x < w;
+      const d = Math.hypot(B.x - cam.position.x, B.y - cam.position.y, B.z - cam.position.z) || 1;
+      const rx = clamp(20 / d * h / (2 * Math.tan(cam.fov * Math.PI / 360)), 9 * s, 110 * s), ry = rx * clamp((cam.position.y - B.y) / d, 0.25, 1);
+      g.globalAlpha = player.bombs > 0 ? 1 : 0.4;
+      if (on) {
+        for (const [lw, c] of [[4, 'rgba(0,0,0,0.35)'], [2, AMBER]]) { g.strokeStyle = c; g.lineWidth = lw; g.beginPath(); g.ellipse(p.x, p.y, rx, ry, 0, 0, 6.283); g.stroke(); }
+        g.fillStyle = AMBER; g.fillRect(p.x - 1.5, p.y - 1.5, 3, 3);
+        const lx = p.x - cx, ly = p.y - ry - (cy + 22), ll = Math.hypot(lx, ly);
+        if (ly > 12) { g.globalAlpha *= 0.4; g.strokeStyle = AMBER; g.lineWidth = 1; g.setLineDash([4, 5]); g.beginPath(); g.moveTo(cx, cy + 22); g.lineTo(p.x, p.y - ry); g.stroke(); g.setLineDash([]); g.globalAlpha = player.bombs > 0 ? 1 : 0.4; }
+        this.text(`${(player.bombT || 0).toFixed(1)} s`, p.x + rx + 6, p.y + 4, 11, AMBER);
+      } else if (!p.behind) {
+        // It would land below the bottom of the view: an arrow there says so.
+        const x = clamp(p.x, 60, w - 60), y = h - 14 - this.inB;
+        g.strokeStyle = AMBER; g.lineWidth = 2; g.beginPath(); g.moveTo(x - 9, y - 8); g.lineTo(x, y); g.lineTo(x + 9, y - 8); g.stroke();
+      }
+      g.globalAlpha = 1;
     }
 
     // Status, bottom left (on a phone: top left, clear of the thumbs).

@@ -12,7 +12,7 @@ export const WEAPONS = {
   autocannon: { kind: 'bullet', speed: 780, dmg: 17, life: 1.5, rate: 15, spread: 0.006, width: 0.24, trail: 0.03, sound: 'gun' },
   pulse:      { kind: 'bullet', speed: 900, dmg: 13, life: 1.4, rate: 18, spread: 0.004, width: 0.22, trail: 0.03, sound: 'gun' },
   hammer:     { kind: 'shell', speed: 330, dmg: 240, splash: 15, life: 5, rate: 0.75, grav: 4, width: 0.6, trail: 0.05, sound: 'cannon', kick: 0.5 },
-  bombs:      { kind: 'bomb', speed: 0, dmg: 260, splash: 24, life: 12, rate: 3.2, grav: 9.8, width: 0.5, trail: 0.03, sound: 'drop' },
+  bombs:      { kind: 'bomb', speed: 12, dmg: 260, splash: 24, life: 12, rate: 3.2, grav: 32, width: 0.5, trail: 0.03, sound: 'drop' },
   seeker:     { kind: 'missile', speed: 240, dmg: 130, splash: 10, life: 7, rate: 2.5, turn: 2.6, sound: 'missile' },
   // Armies.
   tankgun:    { kind: 'shell', speed: 300, dmg: 50, splash: 6, life: 4, rate: 0.36, grav: 3, width: 0.45, trail: 0.05, spread: 0.012, sound: 'cannon' },

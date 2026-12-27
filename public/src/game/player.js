@@ -406,11 +406,12 @@ export class Player {
         w.audio.shot('missile', _a.x, _a.y, _a.z, true);
       } else if (I.hit('KeyF') || I.hit('Mouse1')) { w.audio.ui('deny'); this.msg && this.msg('MISSILES EMPTY: REARM ON A PAD'); }
     }
-    // Where a bomb released now would land.
+    // Where a bomb released now would land, and how long it would take: the same sums the bomb itself does.
     if (jet) {
-      let x = this.pos.x, y = this.pos.y, z = this.pos.z, vy = this.vel.y; const h = 0.15;
-      for (let i = 0; i < 90; i++) { vy -= 9.8 * h; x += this.vel.x * h; y += vy * h; z += this.vel.z * h; if (y < Math.max(heightAt(x, z), 0)) break; }
-      this.bombAt.set(x, Math.max(heightAt(x, z), 0), z);
+      const B = WEAPONS.bombs, h = 0.04;
+      let x = this.pos.x, y = this.pos.y - 1.6, z = this.pos.z, vy = this.vel.y - B.speed, t = 0;
+      for (let i = 0; i < 250; i++) { vy -= B.grav * h; x += this.vel.x * h; y += vy * h; z += this.vel.z * h; t += h; if (y < Math.max(heightAt(x, z), 0)) break; }
+      this.bombAt.set(x, Math.max(heightAt(x, z), 0), z); this.bombT = t;
     }
   }
 
