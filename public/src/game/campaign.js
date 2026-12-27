@@ -117,8 +117,8 @@ export const MISSIONS = [
           const t = g.site('town');
           g.vars.ships = g.spawn('airship', ALLY, t.x - 200, t.z - 100, 2, { tag: 'evac', alt: 210, hp: 3600, spread: 260, goal: { x: -3050, z: 1500 }, yaw: -1.57 });
           g.say(A, 'Airships are up. Four hundred people between them. Stay close.');
-          g.at(25, () => { g.spawn('fighter', CONCORD, -1500, -900, 4, { tag: 'hunters', alt: 320, yaw: 0.3 }); g.say(D, 'Fighters from the north, going for the airships!'); });
-          g.at(80, () => g.spawn('fighter', CONCORD, -2900, -400, 3, { tag: 'hunters', alt: 300, yaw: 0.5 }));
+          g.at(25, () => { g.spawn('fighter', CONCORD, -1500, -900, 4, { tag: 'hunters', prey: 'evac', alt: 320, yaw: 0.3 }); g.say(D, 'Fighters from the north, going for the airships!'); });
+          g.at(80, () => g.spawn('fighter', CONCORD, -2900, -400, 3, { tag: 'hunters', prey: 'evac', alt: 300, yaw: 0.5 }));
         },
         marks: (g) => [...markUnits(g.units('evac'), 'PROTECT'), ...tagMarks(g, 'hunters', 'FIGHTER'), ...tagMarks(g, 'aa', 'GUN')],
         detail: (g) => `${g.alive('evac')} of 2 airships`,
@@ -381,10 +381,10 @@ export const MISSIONS = [
           g.vars.ship = g.spawn('airship', ALLY, 0, -1450, 1, { tag: 'hale', alt: 170, hp: 6500, goal: { x: l.x + 150, z: l.z - 120 }, yaw: 0 })[0];
           g.say(H, 'Compact engine, Hale. I am lifting with six hundred and eleven aboard. I have no guns. I am trusting a pilot I was shooting at last week.');
           g.say(M, 'I am on the ramp deck with the last stretchers. I can see you. Do not you dare be brave.');
-          g.at(30, () => { g.spawn('fighter', CONCORD, 1900, -2400, 4, { tag: 'hunters', alt: 280, yaw: -1 }); g.say(D, 'Concord fighters behind the airship!'); });
+          g.at(30, () => { g.spawn('fighter', CONCORD, 1900, -2400, 4, { tag: 'hunters', prey: 'hale', alt: 280, yaw: -1 }); g.say(D, 'Concord fighters behind the airship!'); });
           g.at(70, () => { const a = g.site('anvil'); g.vars.w = g.spawn('warden', CONCORD, a.x, a.z + 60, 2, { tag: 'warden', spread: 60 }); g.say(A, 'Two engines walking out of Anvil Station. Those are Wardens. They carry flak for the airship and heavy guns for you.'); });
           g.at(120, () => g.spawn('ray', WILD, -1500, 300, 8, { tag: 'wild', alt: 240, spread: 200 }));
-          g.at(150, () => g.spawn('fighter', CONCORD, -2000, 1500, 4, { tag: 'hunters', alt: 300, yaw: 1.5 }));
+          g.at(150, () => g.spawn('fighter', CONCORD, -2000, 1500, 4, { tag: 'hunters', prey: 'hale', alt: 300, yaw: 1.5 }));
         },
         marks: (g) => [...markUnits(g.units('hale'), 'PROTECT'), ...tagMarks(g, 'warden', 'WARDEN'), ...tagMarks(g, 'hunters', 'FIGHTER', 4)],
         detail: (g) => { const s = g.vars.ship; return s && s.alive ? `airship hull ${Math.ceil((s.hp / s.maxHp) * 100)}%` : ''; },

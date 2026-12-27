@@ -65,7 +65,7 @@ export class World {
     const y = o.y ?? (def.air ? Math.max(ground, 0) + (o.alt ?? 220) : def.legs ? ground + def.stand : ground);
     const u = new Unit(this, type, team, x, y, z, o.yaw ?? 0, o.model);
     if (o.hp) u.hp = u.maxHp = o.hp;
-    u.tag = o.tag || null; u.site = o.site || null; u.goal = o.goal || null;
+    u.tag = o.tag || null; u.site = o.site || null; u.goal = o.goal || null; u.prey = o.prey || null;
     if (def.air && def.ai !== 'gunship') u.vel.set(Math.sin(u.yaw) * (def.speed || 0), 0, Math.cos(u.yaw) * (def.speed || 0));
     this.units.push(u);
     return u;
@@ -93,8 +93,10 @@ export class World {
       const air = t.isAir, st = !!t.def.structure;
       if (want === 'air' ? !air : want === 'ground' ? air : want === 'structure' ? !st : false) return;
       const d = Math.hypot(t.pos.x - u.pos.x, t.pos.z - u.pos.z, (t.pos.y - u.pos.y) * 0.5);
-      if (d > sensor + t.radius) return;
-      let s = d;
+      // A unit sent after something (`prey`, a tag) knows where it is at any range and goes for it first.
+      const prey = u.prey !== null && t.tag === u.prey;
+      if (d > sensor + t.radius && !prey) return;
+      let s = prey ? d * 0.2 : d;
       if (t === u.target) s *= 0.7;                    // stick with a target
       if (t.isPlayer) s *= 0.75;                       // the Talon draws fire
       if (st && want !== 'structure') s *= 1.6;        // shoot what shoots back first

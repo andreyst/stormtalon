@@ -72,3 +72,11 @@ export const TOUCH = (() => {
   const ua = navigator.userAgent || '';
   return /iPhone|iPad|iPod|Android/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
 })();
+
+// Settings and campaign progress. Browsers can refuse storage (private mode, blocked cookies, a game
+// framed inside another site), so this never throws: what cannot be stored is kept for the visit.
+const _mem = new Map();
+export const store = {
+  get(k) { try { const v = localStorage.getItem(k); if (v !== null) return v; } catch (e) { /* refused */ } return _mem.has(k) ? _mem.get(k) : null; },
+  set(k, v) { _mem.set(k, String(v)); try { localStorage.setItem(k, String(v)); } catch (e) { /* refused */ } },
+};

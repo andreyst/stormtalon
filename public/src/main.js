@@ -11,7 +11,7 @@ import { SUN_DIR } from './world/sky.js';
 import { REGIONS } from './game/worlds.js';
 import { MISSIONS } from './game/campaign.js';
 import { loadModels, warmModels, uploadModels, usedModels, missingModels } from './models/registry.js';
-import { TOUCH } from './util.js';
+import { TOUCH, store } from './util.js';
 import { FX } from './game/fx.js';
 import { Audio } from './game/audio.js';
 import { Input } from './game/input.js';
@@ -24,7 +24,7 @@ import { Hud } from './game/hud.js';
 const P = new URLSearchParams(location.search);
 const $ = (id) => document.getElementById(id);
 const show = (id) => { for (const s of document.querySelectorAll('.screen')) s.classList.toggle('show', s.id === id); };
-const progress = () => Math.min(MISSIONS.length, Number(localStorage.getItem('st.progress')) || 0);
+const progress = () => Math.min(MISSIONS.length, Number(store.get('st.progress')) || 0);
 const go = (id, launch = true) => { const q = new URLSearchParams(); q.set('m', id); if (launch) q.set('go', '1'); if (P.get('quality')) q.set('quality', P.get('quality')); location.search = q.toString(); };
 
 async function main() {
@@ -32,7 +32,7 @@ async function main() {
   const mi = Math.max(0, MISSIONS.findIndex((m) => m.id === P.get('m')));
   const def = P.get('m') ? MISSIONS[mi] : MISSIONS[Math.min(progress(), MISSIONS.length - 1)];
   const region = REGIONS[def.region];
-  const quality = P.get('quality') || localStorage.getItem('st.quality') || (TOUCH ? 'phone' : 'high');
+  const quality = P.get('quality') || store.get('st.quality') || (TOUCH ? 'phone' : 'high');
   const auto = P.get('auto') === '1';
   const step = (f, text) => { $('loadbar').style.width = f * 100 + '%'; $('loadtext').textContent = text; return new Promise((r) => setTimeout(r, 30)); };
 
@@ -79,7 +79,9 @@ async function main() {
     box.innerHTML = '';
     MISSIONS.forEach((m, i) => {
       const b = document.createElement('button');
-      b.className = 'mission' + (i === done ? ' next' : ''); b.disabled = i > done && !P.has('all');
+      // Nothing is locked: some browsers forget the save (a game framed in another site on an iPhone, a new
+      // device), and that must not send anyone back to mission one.
+      b.className = 'mission' + (i === done ? ' next' : '');
       b.innerHTML = `<span class="n">${i + 1}</span><span><div class="t"></div><div class="p"></div></span><span class="s">${i < done ? 'DONE' : i === done ? 'NEXT' : ''}</span>`;
       b.querySelector('.t').textContent = m.title; b.querySelector('.p').textContent = m.place;
       b.onclick = () => { audio.start(); audio.ui('click'); if (m === def) brief(); else go(m.id); };
@@ -125,10 +127,11 @@ async function main() {
 
   function finish(won) {
     state = 'end'; input.unlock();
+    const i = MISSIONS.indexOf(def), last = i === MISSIONS.length - 1;
+    // Saved the moment it is won: closing the game before the end screen must not lose it.
+    if (won) store.set('st.progress', Math.max(progress(), i + 1));
     setTimeout(() => {
       show('end');
-      const i = MISSIONS.indexOf(def), last = i === MISSIONS.length - 1;
-      if (won) localStorage.setItem('st.progress', Math.max(progress(), i + 1));
       $('endKind').textContent = won ? (last ? 'The campaign is over' : 'Mission complete') : 'Mission failed';
       $('endTitle').textContent = def.title;
       $('endText').innerHTML = '';
@@ -152,10 +155,10 @@ async function main() {
 
   // Settings.
   $('quality').value = quality; $('sens').value = input.sens; $('vol').value = audio.volume; $('invert').checked = input.invert;
-  $('quality').onchange = (e) => { localStorage.setItem('st.quality', e.target.value); location.reload(); };
-  $('sens').oninput = (e) => { input.sens = Number(e.target.value); localStorage.setItem('st.sens', input.sens); };
+  $('quality').onchange = (e) => { store.set('st.quality', e.target.value); location.reload(); };
+  $('sens').oninput = (e) => { input.sens = Number(e.target.value); store.set('st.sens', input.sens); };
   $('vol').oninput = (e) => audio.setVolume(Number(e.target.value));
-  $('invert').onchange = (e) => { input.invert = e.target.checked; localStorage.setItem('st.invert', input.invert ? '1' : '0'); };
+  $('invert').onchange = (e) => { input.invert = e.target.checked; store.set('st.invert', input.invert ? '1' : '0'); };
 
   // ---- Loop --------------------------------------------------------------------------------------
 

@@ -319,7 +319,7 @@ const AI = {
           u.world.audio.shot('missile', u.pos.x, u.pos.y, u.pos.z);
         }
         // Too close, or about to fly into the ground chasing something on it: break off.
-        if (d < (t.isAir ? 130 : 260)) {
+        if (d < (t.isAir ? 130 + (t.def.capital ? t.radius * 0.8 : 0) : 260)) {
           u.state = 'break'; u.stateT = rand(2.5, 4.5);
           const a = u.yaw + randSign() * rand(0.5, 1.3);
           u.bx = u.pos.x + Math.sin(a) * 700; u.bz = u.pos.z + Math.cos(a) * 700; u.by = Math.max(u.pos.y, t.pos.y) + rand(120, 320);

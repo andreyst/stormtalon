@@ -1,10 +1,10 @@
 // All sound is synthesised with WebAudio: no audio files to download.
-import { clamp } from '../util.js';
+import { clamp, store } from '../util.js';
 
 export class Audio {
   constructor() {
     this.ctx = null; this.pos = { x: 0, y: 0, z: 0 }; this.yaw = 0; this.last = {};
-    this.volume = Number(localStorage.getItem('st.vol') ?? 0.8);
+    this.volume = Number(store.get('st.vol') ?? 0.8);
   }
 
   // Browsers only allow sound after a click or key press.
@@ -29,7 +29,7 @@ export class Audio {
     e.o1.start(); e.o2.start(); e.n.start();
   }
 
-  setVolume(v) { this.volume = v; localStorage.setItem('st.vol', v); if (this.master) this.master.gain.value = v; }
+  setVolume(v) { this.volume = v; store.set('st.vol', v); if (this.master) this.master.gain.value = v; }
   suspend(on) { if (this.ctx) on ? this.ctx.suspend() : this.ctx.resume(); }
   listen(p, yaw) { this.pos = p; this.yaw = yaw; }
 

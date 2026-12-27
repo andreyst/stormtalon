@@ -1,5 +1,5 @@
 // Keyboard and mouse, or thumbs on a phone. The mouse is captured (pointer lock) while playing.
-import { TOUCH } from '../util.js';
+import { TOUCH, store } from '../util.js';
 
 const LOOK = 2.6;      // a thumb drag turns the view this much more than the same mouse movement
 const STICK = 52;      // how far the thumb stick travels, in CSS pixels
@@ -19,8 +19,8 @@ export class Input {
     this.keys = new Set(); this.pressed = new Set();
     this.dx = 0; this.dy = 0; this.buttons = 0; this.wheel = 0;
     this.locked = false;
-    this.sens = Number(localStorage.getItem('st.sens')) || 1;
-    this.invert = localStorage.getItem('st.invert') === '1';
+    this.sens = Number(store.get('st.sens')) || 1;
+    this.invert = store.get('st.invert') === '1';
     this.onLockChange = null; this.onPause = null;
     // Thumb stick, each axis -1..1 (x: right, y: down).
     this.touch = TOUCH; this.stickX = 0; this.stickY = 0;
