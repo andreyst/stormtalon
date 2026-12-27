@@ -95,9 +95,7 @@ export const MISSIONS = [
     setup(g) {
       common(g); town(g, 'town');
       g.base('ridge', 2, { garrison: { fighter: 0 } });
-      const s = g.site('ridge');
-      g.spawn('flak', CONCORD, s.x + 150, s.z + 260, 3, { tag: 'aa', spread: 80 });
-      g.spawn('sam', CONCORD, s.x + 90, s.z - 240, 2, { tag: 'aa', spread: 70 });
+      // The battery's own guns are the job: three flak and one missile battery.
       for (const u of g.world.find((q) => q.tag === 'ridge' && (q.type === 'flak' || q.type === 'sam'))) u.tag = 'aa';
     },
     stages: [
