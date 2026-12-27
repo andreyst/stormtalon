@@ -1,0 +1,33 @@
+{
+ "license": "CC0, polyhaven.com",
+ "layers": [
+  {
+   "name": "grass",
+   "source": "leafy_grass"
+  },
+  {
+   "name": "forest",
+   "source": "forest_leaves_03"
+  },
+  {
+   "name": "rock",
+   "source": "rock_face_03"
+  },
+  {
+   "name": "crag",
+   "source": "aerial_rocks_02"
+  },
+  {
+   "name": "sand",
+   "source": "sand_01"
+  },
+  {
+   "name": "concrete",
+   "source": "concrete_floor_worn_001"
+  },
+  {
+   "name": "dirt",
+   "source": "forest_ground_04"
+  }
+ ]
+}

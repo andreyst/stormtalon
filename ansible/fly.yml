@@ -1,0 +1,72 @@
+# Publishes the Stormtalon game to the tailnet with Tailscale Serve:
+#
+#   https://<node>.<tailnet>.ts.net:8770  ->  public/ in this checkout
+#
+# The game is static files, so there is no app service: tailscaled
+# serves the public/ directory itself (path mode, like twickenham-1907 on :8760).
+# The serve config persists across reboots in tailscaled's preferences.
+#
+# Run directly on the VPS or let the VPS playbook (~/vibecode-vps, role
+# site_playbooks) run it as part of the global run:
+#
+#   ansible-playbook ansible/fly.yml --syntax-check
+#   ansible-playbook ansible/fly.yml --check --diff
+#   ansible-playbook ansible/fly.yml --diff
+#
+# (from the checkout, ~/fly)
+#
+# Requires Tailscale provisioned by ~/vibecode-vps.
+- name: Serve Stormtalon on the tailnet
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: true
+  vars:
+    fly_root: "{{ playbook_dir | dirname }}"
+    fly_public: "{{ fly_root }}/public"
+    # Tailnet HTTPS port (Serve listens on the tailnet address only).
+    fly_port: 8770
+
+  tasks:
+    - name: Require the page
+      ansible.builtin.stat:
+        path: "{{ fly_public }}/index.html"
+      register: fly_index
+
+    - name: Fail early without public/index.html
+      ansible.builtin.assert:
+        that: fly_index.stat.exists
+        fail_msg: "{{ fly_public }}/index.html is missing."
+        quiet: true
+
+    - name: Read Tailscale status
+      ansible.builtin.command: tailscale status --json
+      register: fly_ts_status
+      changed_when: false
+      check_mode: false
+
+    - name: Read Tailscale Serve configuration
+      ansible.builtin.command: tailscale serve status --json
+      register: fly_ts_serve
+      changed_when: false
+      check_mode: false
+
+    - name: Set the tailnet host name
+      ansible.builtin.set_fact:
+        fly_host: "{{ (fly_ts_status.stdout | from_json).Self.DNSName | regex_replace('\\.$', '') }}"
+
+    - name: Publish public/ on the tailnet
+      vars:
+        current: "{{ ((fly_ts_serve.stdout | default('{}', true) | from_json).Web | default({}))[fly_host ~ ':' ~ (fly_port | string)].Handlers['/'].Path | default('') }}"
+      ansible.builtin.command: "tailscale serve --bg --yes --https={{ fly_port }} {{ fly_public }}"
+      when: current != fly_public and not ansible_check_mode
+
+    - name: Check the page answers on the tailnet
+      ansible.builtin.uri:
+        url: "https://{{ fly_host }}:{{ fly_port }}/"
+        return_content: true
+      register: fly_page
+      retries: 10
+      delay: 2
+      until: fly_page.status == 200 and 'Stormtalon' in fly_page.content
+      when: not ansible_check_mode

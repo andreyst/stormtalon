@@ -1,0 +1,25 @@
+lib.py is ready (fork A). Its interface is frozen from here on; only additive changes.
+
+Run (headless Blender 5.3, one process at a time):
+  /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup -P build_<name>.py
+  Quick draft: FLY_TEX=512 FLY_SAMPLES=8 in the environment overrides end()'s tex and samples.
+Outputs next to lib.py: out/<name>.glb (+ _color/_orm/_normal.jpg, <name>.json report), preview/<name>.jpg.
+
+Script shape (author in game axes: metres, +Y up, +Z forward, +X = the machine's left):
+  import sys, os; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+  from lib import *
+  begin('name')
+  node('body')                                  # pivot node in model space; parts made after it belong to it
+  node('turret', (0, 2, 0), 'body')             # child pivot (still model-space coordinates)
+  marker('muzzle', (0, 2, 5), (0, 0, 1))        # empty whose +Z points along the direction; parent = current node
+  box / cyl / revolve / fuselage / wing / prism / pipe / sphere / torus / text / bolts / slats ...
+  with frame(loc, rot): ...                     # place an assembly; frames nest; markers follow too
+  end(tex=1024, glow=(r, g, b), soot=[(x, y, z, radius)], views=[(az, el)], poses={'label': [(node, rx, ry, rz)]})
+
+Surfaces: paint(hex), steel(), chrome(), rubber(), concrete(), hazard(), decal(hex); pass as surf=...
+Extra layers: layer='glow' (emissive material `glow`) or layer='glass' (material `glass`).
+Combining: mirror(objs), mirror_node(src, dst, parent), cut(ob, cutter), union, recolor(ob, surf, where=lambda centre: ...).
+end() checks the GLB itself (nodes, identity rotations, triangle count) and lists problems in the report.
+For 1024 atlases of big objects use detail=1.5..3, line_w=.02...06, rivets=0 so seams stay wider than a texel.
+units.py (same folder, when present) has faction palettes: p = palette('enemy'|'ally'); p.main, p.dark, p.mid, p.acc, p.trim, p.conc, p.haz, p.glow.
+See build_talon.py for a full example; every function in lib.py has a docstring.

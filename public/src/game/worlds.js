@@ -1,0 +1,120 @@
+// The regions of the planet Tessera that the campaign fights over. Each is a 6.4 km square of
+// sea and islands with its own light, weather, ground and hazards.
+// Islands: rx/rz half-extents, h hill height, mtn 0..1 how mountainous, cliff 0..1 how rocky the shore.
+// Sites: levelled ground for bases and towns. face: the compass direction a base expects attack from.
+// anchor: where the region's Anchor stands (the living tower that holds the storm back).
+
+export const REGIONS = {
+  shallows: {
+    id: 'shallows', name: 'The Verdant Shallows', seed: 1,
+    sun: [-0.5, 0.58, 0.42], sunColor: [1.0, 0.94, 0.84], sunPower: 3.4, cover: 0.34,
+    forest: 1, treeLine: 150, snowLine: 400, trees: ['island_tree_01', 'island_tree_02', 'tree_small_02', 'jacaranda_tree', 'palm', 'searsia_lucida'],
+    tint: { grass: [0.82, 1.0, 0.62], rock: [1, 1, 1], sand: [1, 1, 1] },
+    water: { shallow: [0.1, 0.62, 0.56], deep: [0.012, 0.09, 0.2] },
+    carrier: { x: 420, z: 2900, yaw: -0.5 },
+    anchor: { x: 1500, z: 1650, h: 520, glow: [0.5, 1.6, 1.3] },
+    islands: [
+      { name: 'Haven',    x: -250,  z: 2050,  rx: 760,  rz: 520,  h: 46,  mtn: 0.05, cliff: 0.3, seed: 3 },
+      { name: 'Verdance', x: 150,   z: 250,   rx: 1500, rz: 1080, h: 120, mtn: 0.75, seed: 11 },
+      { name: 'Westmark', x: -2250, z: 350,   rx: 640,  rz: 900,  h: 100, mtn: 0.5,  seed: 23 },
+      { name: 'Eastfall', x: 2300,  z: -350,  rx: 680,  rz: 940,  h: 110, mtn: 0.6,  seed: 37 },
+      { name: 'Cinder',   x: 0,     z: -2250, rx: 1200, rz: 700,  h: 190, mtn: 1.0,  seed: 51 },
+      { x: -1450, z: 1750,  rx: 260, rz: 200, h: 40, mtn: 0.3, seed: 61 },
+      { x: 1500,  z: 1650,  rx: 300, rz: 240, h: 55, mtn: 0.4, seed: 67 },
+      { x: -1500, z: -1350, rx: 330, rz: 260, h: 70, mtn: 0.6, seed: 71 },
+      { x: 1450,  z: -1750, rx: 280, rz: 300, h: 60, mtn: 0.5, seed: 79 },
+      { x: 2500,  z: 1500,  rx: 220, rz: 260, h: 45, mtn: 0.4, seed: 83 },
+      { x: -2500, z: -1800, rx: 240, rz: 220, h: 50, mtn: 0.5, seed: 89 },
+    ],
+    sites: [
+      { id: 'town',    kind: 'town', name: 'Port Haven',       x: -250,  z: 2020,  r: 230 },
+      { id: 'sparrow', kind: 'base', name: 'Outpost Sparrow',  x: 380,   z: 1010,  r: 190, face: 0 },
+      { id: 'ridge',   kind: 'base', name: 'Ridge Battery',    x: -2230, z: 420,   r: 200, face: 1.2 },
+      { id: 'foundry', kind: 'base', name: 'The Foundry',      x: -420,  z: -150,  r: 240, face: 0.3 },
+      { id: 'skyhook', kind: 'base', name: 'Skyhook Airfield', x: 2300,  z: -330,  r: 250, face: -1.2 },
+      { id: 'citadel', kind: 'base', name: 'Cinder Citadel',   x: -60,   z: -2180, r: 280, face: 0 },
+    ],
+  },
+
+  cinder: {
+    id: 'cinder', name: 'The Cinder Reach', seed: 2,
+    sun: [0.62, 0.3, -0.5], sunColor: [1.0, 0.7, 0.46], sunPower: 3.0, cover: 0.52, exposure: 1.05,
+    sky: { turbidity: 9, mie: 0.014, tint: [1.12, 0.84, 0.68], amb: [1.1, 0.82, 0.66] },
+    forest: 0.12, treeLine: 60, snowLine: 900, trees: ['searsia_lucida', 'tree_small_02'],
+    tint: { grass: [0.5, 0.46, 0.38], rock: [0.55, 0.5, 0.5], sand: [0.3, 0.29, 0.3] },
+    water: { shallow: [0.2, 0.33, 0.3], deep: [0.03, 0.05, 0.07] },
+    carrier: { x: -300, z: 2950, yaw: 0.3 },
+    anchor: { x: 1900, z: -2100, h: 430, glow: [1.6, 0.5, 0.2], dead: true },
+    hazard: { ash: 380, vents: [[-250, -420], [180, -880], [520, -260], [-640, -900], [-300, 2050], [-1250, 1700]] },
+    islands: [
+      { name: 'Mount Ashe', x: 0,     z: -600,  rx: 1500, rz: 1250, h: 330, mtn: 1.0, cliff: 0.6, seed: 5 },
+      { name: 'Slagmarsh',  x: -700,  z: 1900,  rx: 1000, rz: 560,  h: 50,  mtn: 0.15, cliff: 0.2, seed: 9 },
+      { name: 'The Mole',   x: 2250,  z: 950,   rx: 620,  rz: 760,  h: 80,  mtn: 0.4, cliff: 0.7, seed: 15 },
+      { name: 'Gantry',     x: -2350, z: 300,   rx: 560,  rz: 820,  h: 90,  mtn: 0.5, cliff: 0.8, seed: 27 },
+      { x: 1900,  z: -2100, rx: 420, rz: 380, h: 60,  mtn: 0.5, cliff: 1, seed: 33 },
+      { x: 1100,  z: 2200,  rx: 330, rz: 260, h: 50,  mtn: 0.5, cliff: 0.8, seed: 41 },
+      { x: -2200, z: -1900, rx: 380, rz: 420, h: 110, mtn: 0.9, cliff: 1, seed: 47 },
+      { x: -1900, z: 2500,  rx: 240, rz: 200, h: 40,  mtn: 0.4, cliff: 0.6, seed: 53 },
+    ],
+    sites: [
+      { id: 'ashfall', kind: 'town', name: 'Ashfall',           x: -800,  z: 1880,  r: 220 },
+      { id: 'market',  kind: 'base', name: 'The Ash Market',    x: 2250,  z: 980,   r: 220, face: -1.4 },
+      { id: 'gantry',  kind: 'base', name: 'Gantry Works',      x: -2350, z: 300,   r: 200, face: 1.57 },
+      { id: 'depot',   kind: 'base', name: 'Drillhead Depot',   x: 150,   z: 480,   r: 230, face: 0 },
+    ],
+  },
+
+  fjords: {
+    id: 'fjords', name: 'The Glass Fjords', seed: 3,
+    sun: [0.35, 0.33, 0.7], sunColor: [0.92, 0.94, 1.0], sunPower: 2.9, cover: 0.58,
+    sky: { turbidity: 3.2, tint: [0.86, 0.93, 1.05], amb: [0.9, 0.96, 1.08] },
+    forest: 0.7, treeLine: 75, snowLine: 105, trees: ['fir_tree_01'],
+    tint: { grass: [0.6, 0.74, 0.62], rock: [0.82, 0.86, 0.92], sand: [0.7, 0.72, 0.76] },
+    water: { shallow: [0.14, 0.42, 0.46], deep: [0.008, 0.045, 0.09] },
+    carrier: { x: 200, z: 2950, yaw: 0 },
+    anchor: { x: 0, z: -2550, h: 640, glow: [0.5, 1.2, 1.9] },
+    hazard: { lightning: 430 },
+    islands: [
+      { name: 'Westwall', x: -1700, z: 300,   rx: 620,  rz: 2300, h: 260, mtn: 1.0, cliff: 1, seed: 7 },
+      { name: 'Eastwall', x: 1750,  z: 100,   rx: 640,  rz: 2200, h: 280, mtn: 1.0, cliff: 1, seed: 13 },
+      { name: 'Sister',   x: 0,     z: -1500, rx: 780,  rz: 720,  h: 130, mtn: 0.6, cliff: 0.7, seed: 19 },
+      { name: 'Anvil',    x: 100,   z: 500,   rx: 520,  rz: 600,  h: 90,  mtn: 0.4, cliff: 0.8, seed: 29 },
+      { name: 'Landing',  x: -350,  z: 2150,  rx: 520,  rz: 380,  h: 40,  mtn: 0.1, cliff: 0.4, seed: 31 },
+      { x: 0,     z: -2550, rx: 330, rz: 300, h: 70, mtn: 0.6, cliff: 1, seed: 43 },
+      { x: 850,   z: 1750,  rx: 220, rz: 260, h: 60, mtn: 0.7, cliff: 1, seed: 59 },
+    ],
+    sites: [
+      { id: 'landing', kind: 'town', name: 'Cold Landing',    x: -350,  z: 2150,  r: 190 },
+      { id: 'anvil',   kind: 'base', name: 'Anvil Station',   x: 100,   z: 520,   r: 210, face: 0 },
+      { id: 'rig',     kind: 'base', name: 'Harvest Rig One', x: 0,     z: -1480, r: 250, face: 0 },
+      { id: 'eyrie',   kind: 'base', name: 'The Eyrie',       x: 1750,  z: 900,   r: 180, face: -1.57 },
+    ],
+  },
+
+  crown: {
+    id: 'crown', name: 'The Crown', seed: 4,
+    sun: [-0.78, 0.17, -0.34], sunColor: [1.0, 0.58, 0.36], sunPower: 2.7, cover: 0.4, exposure: 1.1,
+    sky: { turbidity: 6, mie: 0.009, tint: [1.08, 0.9, 0.86], amb: [1.05, 0.88, 0.9] },
+    forest: 0.5, treeLine: 120, snowLine: 330, trees: ['fir_tree_01', 'tree_small_02', 'searsia_lucida'],
+    tint: { grass: [0.74, 0.8, 0.55], rock: [0.95, 0.9, 0.88], sand: [0.95, 0.9, 0.85] },
+    water: { shallow: [0.16, 0.42, 0.5], deep: [0.02, 0.05, 0.13] },
+    carrier: { x: -500, z: 2950, yaw: 0.2 },
+    anchor: { x: 0, z: -1650, h: 900, glow: [1.9, 1.3, 0.6] },
+    islands: [
+      { name: 'The Crown',  x: 0,     z: -1300, rx: 1700, rz: 1250, h: 240, mtn: 0.85, cliff: 0.8, seed: 17 },
+      { name: 'The Step',   x: -200,  z: 900,   rx: 900,  rz: 620,  h: 70,  mtn: 0.3,  cliff: 0.5, seed: 21 },
+      { name: 'Beachhead',  x: -600,  z: 2250,  rx: 700,  rz: 380,  h: 35,  mtn: 0.1,  cliff: 0.2, seed: 25 },
+      { name: 'Left Hand',  x: -2400, z: 200,   rx: 520,  rz: 900,  h: 120, mtn: 0.7,  cliff: 0.9, seed: 35 },
+      { name: 'Right Hand', x: 2400,  z: 300,   rx: 540,  rz: 880,  h: 120, mtn: 0.7,  cliff: 0.9, seed: 39 },
+      { x: 1500,  z: 2200,  rx: 300, rz: 260, h: 50, mtn: 0.5, cliff: 0.8, seed: 45 },
+      { x: -2300, z: -2300, rx: 320, rz: 300, h: 80, mtn: 0.8, cliff: 1, seed: 49 },
+    ],
+    sites: [
+      { id: 'beach',   kind: 'town', name: 'Beachhead Camp',  x: -600,  z: 2250,  r: 200 },
+      { id: 'step',    kind: 'base', name: 'The Step',        x: -200,  z: 920,   r: 230, face: 0 },
+      { id: 'lefth',   kind: 'base', name: 'Left Hand Guns',  x: -2400, z: 250,   r: 190, face: 1.57 },
+      { id: 'righth',  kind: 'base', name: 'Right Hand Guns', x: 2400,  z: 350,   r: 190, face: -1.57 },
+      { id: 'hold',    kind: 'base', name: "Varn's Hold",     x: 100,   z: -700,  r: 290, face: 0 },
+    ],
+  },
+};

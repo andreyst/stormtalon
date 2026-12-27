@@ -1,0 +1,405 @@
+// The Talon: a battle engine that walks, jumps on its jets, and unfolds into a jet.
+import * as THREE from 'three';
+import { getModel } from '../models/registry.js';
+import { TYPES, TEAM } from './units.js';
+import { WEAPONS } from './weapons.js';
+import { Leg, Gait } from './legs.js';
+import { heightAt, rayGround } from '../world/height.js';
+import { clamp, damp, wrapAngle, rand, smooth } from '../util.js';
+
+const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _f = new THREE.Vector3();
+const JET_POSE = { hx: 1.48, kx: 0.1, fx: 1.25, roll: 0 };
+const STAND = 5.25;
+const MAX = { hp: 1000, shield: 320, energy: 100, hammer: 24, bombs: 12, missiles: 16 };
+
+export class Player {
+  constructor(world, view, input) {
+    this.world = world; this.view = view; this.input = input;
+    this.isPlayer = true; this.team = TEAM.ALLY; this.def = TYPES.talon; this.alive = true;
+    this.radius = 4.2; this.cy = 0; this.id = 0;
+    this.pos = new THREE.Vector3(); this.vel = new THREE.Vector3();
+    this.yaw = 0; this.pitch = 0; this.roll = 0;       // attitude of the hull
+    this.aimYaw = 0; this.aimPitch = 0;                // where the pilot is looking
+    this.mode = 'walk'; this.m = 0;                    // m: 0 walker .. 1 jet
+    this.speed = 0; this.throttle = 0.6;
+    this.grounded = true; this.isAir = false; this.jumping = false;
+    Object.assign(this, MAX);
+    this.shieldT = 0; this.hurtT = 0; this.flood = 0;
+    this.gunT = 0; this.gunSide = 1; this.heavyT = 0; this.missT = 0; this.rack = 1;
+    this.aim = new THREE.Vector3(); this.aimUnit = null; this.lock = null; this.lockT = 0;
+    this.bombAt = new THREE.Vector3(); this.onPad = false; this.kills = 0; this.score = 0;
+    this.camPos = new THREE.Vector3(); this.camKick = 0; this.fov = 62;
+    this.msg = null;                                   // (text) => void, set by the game for cockpit warnings
+
+    const o = this.obj = getModel('talon');
+    o.rotation.order = 'YXZ';
+    world.scene.add(o);
+    const n = (name) => o.getObjectByName(name);
+    this.wings = [n('wing_L'), n('wing_R')];
+    this.mark = { mL: n('muzzle_L'), mR: n('muzzle_R'), mC: n('muzzle_C'), rL: n('rack_L'), rR: n('rack_R'), eL: n('engine_L'), eR: n('engine_R'), jL: n('jet_L'), jR: n('jet_R') };
+    const legs = ['L', 'R'].map((s, i) => {
+      const leg = new Leg(n('hip_' + s), n('knee_' + s), n('foot_' + s), 1, 0.55);
+      return { leg, hx: leg.hip.position.x * 1.25, hz: leg.hip.position.z + 0.5, group: i };
+    });
+    this.gait = new Gait(legs, { stride: 2.6, stepTime: 0.28, lift: 1.3, stand: STAND, period: 0.64, swing: 0.5, lead: 0.72 });
+    this.surface = (x, z) => world.surfaceAt(x, z);
+  }
+
+  place(x, z, yaw = 0) {
+    this.pos.set(x, this.surface(x, z) + STAND, z);
+    this.vel.set(0, 0, 0); this.yaw = this.aimYaw = yaw; this.aimPitch = 0; this.pitch = this.roll = 0;
+    this.mode = 'walk'; this.m = 0; this.grounded = true; this.gait.ready = false;
+    this.sync();
+    this.camPos.copy(this.pos).add(_a.set(-Math.sin(yaw) * 16, 6, -Math.cos(yaw) * 16));
+  }
+
+  sync() { this.obj.position.copy(this.pos); this.obj.rotation.set(this.pitch, this.yaw, this.roll); }
+
+  hurt(amount, by) {
+    if (!this.alive || this.invulnerable) return;
+    this.shieldT = 4.5; this.hurtT = Math.min(1, this.hurtT + amount / 160);
+    const s = Math.min(this.shield, amount);
+    this.shield -= s; amount -= s;
+    if (amount > 0) {
+      this.hp -= amount;
+      this.world.fx.shake = Math.min(1.5, this.world.fx.shake + amount / 120);
+      if (this.hp <= 0) { this.hp = 0; this.die(); }
+    }
+    this.lastHitBy = by;
+  }
+
+  die() {
+    this.alive = false;
+    const p = this.pos, w = this.world;
+    w.fx.explode(p.x, p.y, p.z, 14, 'air'); w.audio.boom(p.x, p.y, p.z, 20);
+    w.fx.emitter({ follow: p, size: 5, rate: 20, life: 20 });
+    this.onDeath && this.onDeath();
+  }
+
+  toggle() {
+    const fx = this.world.fx, p = this.pos;
+    if (this.mode === 'walk') {
+      if (this.energy < 12) { this.msg && this.msg('ENERGY TOO LOW TO FLY'); this.world.audio.ui('deny'); return; }
+      this.mode = 'jet';
+      const sy = Math.sin(this.aimYaw), cy = Math.cos(this.aimYaw);
+      // Kick off the ground and forward.
+      const hv = Math.max(62, Math.hypot(this.vel.x, this.vel.z));
+      this.vel.set(sy * hv, Math.max(this.vel.y, 0) + (this.grounded ? 20 : 6), cy * hv);
+      this.speed = this.vel.length(); this.throttle = 0.6;
+      if (this.grounded) fx.dust(p.x, p.y - STAND, p.z, 7, 10);
+      this.grounded = false;
+    } else {
+      this.mode = 'walk';
+    }
+    this.world.audio.ui('morph');
+  }
+
+  update(dt) {
+    if (!this.alive) { this.vel.y -= 20 * dt; this.pos.addScaledVector(this.vel, dt); const g = this.surface(this.pos.x, this.pos.z) + 2; if (this.pos.y < g) { this.pos.y = g; this.vel.set(0, 0, 0); } this.roll += dt * 0.6; this.sync(); this.updateCamera(dt); return; }
+    const I = this.input, w = this.world;
+    const sens = 0.0021 * I.sens;
+    this.aimYaw = wrapAngle(this.aimYaw - I.dx * sens);
+    this.aimPitch = clamp(this.aimPitch - I.dy * sens * (I.invert ? -1 : 1), this.mode === 'jet' ? -1.3 : -0.75, this.mode === 'jet' ? 1.3 : 1.05);
+    if (I.hit('KeyE') || I.hit('Tab')) this.toggle();
+    this.m = clamp(this.m + (this.mode === 'jet' ? dt : -dt) / 0.75, 0, 1);
+
+    if (this.mode === 'jet') this.fly(dt); else this.walk(dt);
+
+    // Shield comes back after a quiet spell.
+    this.shieldT -= dt; this.hurtT = Math.max(0, this.hurtT - dt * 0.9);
+    if (this.shieldT <= 0 && this.shield < MAX.shield) this.shield = Math.min(MAX.shield, this.shield + 55 * dt);
+    // Repair and rearm on a friendly pad.
+    this.onPad = false;
+    if (this.grounded && this.mode === 'walk') for (const p of w.pads) {
+      if (Math.hypot(p.x - this.pos.x, p.z - this.pos.z) < p.r) {
+        this.onPad = true;
+        this.hp = Math.min(MAX.hp, this.hp + 110 * dt);
+        this.padT = (this.padT || 0) + dt;
+        if (this.padT > 0.35) { this.padT = 0; for (const k of ['hammer', 'bombs', 'missiles']) if (this[k] < MAX[k]) this[k]++; }
+      }
+    }
+    // Buildings stop a walker; flying into one, or into a ship, costs armour.
+    const hitU = w.collide(this.pos, 3.4);
+    if (hitU && this.mode === 'jet') {
+      this.hurt(140 + this.speed * 0.6, null); w.fx.spark(this.pos.x, this.pos.y, this.pos.z, 14); w.fx.shake = 1;
+      this.vel.multiplyScalar(-0.25); this.vel.y = 12; this.mode = 'walk'; w.audio.ui('morph'); w.audio.hit(this.pos.x, this.pos.y, this.pos.z, true);
+    }
+    this.isAir = this.mode === 'jet' || this.pos.y - this.surface(this.pos.x, this.pos.z) > STAND + 22;
+
+    this.pose(dt);
+    this.updateCamera(dt);
+    this.aimSolve();
+    this.weapons(dt);
+  }
+
+  // ---- Walker ----------------------------------------------------------------------------------
+
+  walk(dt) {
+    const I = this.input, w = this.world, fx = w.fx, p = this.pos, v = this.vel;
+    const fwd = I.axis('KeyS', 'KeyW', 'ArrowDown', 'ArrowUp'), side = I.axis('KeyD', 'KeyA', 'ArrowRight', 'ArrowLeft');
+    this.yaw += clamp(wrapAngle(this.aimYaw - this.yaw), -4.2 * dt, 4.2 * dt);
+    const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
+    const ground = this.surface(p.x, p.z);
+    const wading = ground < 0.5 && this.grounded;
+    const top = (I.down('ShiftLeft') || I.sprint ? 20 : 12.5) * (wading ? 0.55 : 1) * (fwd < 0 ? 0.7 : 1);
+    let wx = (sy * fwd + cy * side), wz = (cy * fwd - sy * side);
+    const wl = Math.hypot(wx, wz); if (wl > 1) { wx /= wl; wz /= wl; }
+    const rate = this.grounded ? 5.5 : 1.3;
+    if (this.grounded || wl > 0) { v.x = damp(v.x, wx * top, rate, dt); v.z = damp(v.z, wz * top, rate, dt); }
+
+    // Jump jets: hold to climb, burning energy.
+    const thrust = I.down('Space') && this.energy > 0;
+    this.jumping = thrust;
+    if (thrust) {
+      v.y = Math.min(24, v.y + 62 * dt);
+      this.energy = Math.max(0, this.energy - 19 * dt);
+      if (this.grounded) { this.grounded = false; fx.dust(p.x, ground, p.z, 6, 6); v.y = Math.max(v.y, 9); }
+    }
+    if (!this.grounded) v.y -= 26 * dt;
+
+    // Do not walk up cliffs.
+    let nx = p.x + v.x * dt, nz = p.z + v.z * dt;
+    if (this.grounded) {
+      const ahead = this.surface(p.x + v.x * 0.25, p.z + v.z * 0.25), run = Math.hypot(v.x, v.z) * 0.25;
+      if (run > 0.2 && (ahead - ground) / run > 1.25) { v.x *= 0.5; v.z *= 0.5; nx = p.x; nz = p.z; }
+    }
+    p.x = clamp(nx, -3150, 3150); p.z = clamp(nz, -3150, 3150);
+    const g2 = this.surface(p.x, p.z), rest = g2 + STAND;
+    if (this.grounded) {
+      const y = this.gait.update(dt, p.x, p.z, this.yaw, v.x, v.z, this.surface, (l) => {
+        const wet = l.pos.y < 0.3;
+        if (wet) fx.splash(l.pos.x, l.pos.z, 1.6); else fx.dust(l.pos.x, l.pos.y, l.pos.z, 1.5, 2);
+        w.audio.step(l.pos.x, l.pos.y, l.pos.z, 1);
+        this.camKick += 0.05;
+      });
+      p.y = damp(p.y, y, 14, dt); v.y = 0;
+      this.energy = Math.min(MAX.energy, this.energy + 9.5 * dt);
+    } else {
+      p.y += v.y * dt;
+      if (p.y <= rest && v.y <= 0) {
+        // Landing.
+        const hard = -v.y;
+        if (hard > 34) this.hurt((hard - 34) * 9, null);
+        if (hard > 8) { fx.dust(p.x, g2, p.z, 3 + hard * 0.2, 8); w.audio.step(p.x, p.y, p.z, 2 + hard * 0.1); fx.shake = Math.min(1.2, fx.shake + hard * 0.02); if (g2 < 0.3) fx.splash(p.x, p.z, 5); }
+        p.y = rest - Math.min(1.1, hard * 0.04); v.y = 0; this.grounded = true; this.gait.plant(p.x, p.z, this.yaw, this.surface);
+      }
+      this.energy = Math.min(MAX.energy, this.energy + (thrust ? 0 : 2.5) * dt);
+    }
+    if (this.grounded && p.y > rest + 1.6 && !thrust) this.grounded = false;   // walked off a ledge
+    if (p.y > 1150) { p.y = 1150; v.y = Math.min(v.y, 0); }
+
+    // Deep water floods the machine.
+    if (this.grounded && heightAt(p.x, p.z) < -5.5 && g2 < 1) {
+      this.flood += dt;
+      if (this.flood > 0.5) { this.flood = 0; this.hurt(45, null); this.msg && this.msg('HULL FLOODING: GET AIRBORNE'); }
+    }
+    this.speed = Math.hypot(v.x, v.z);
+    // Lean into the motion a little; the hull pitches with the aim so the guns can bear.
+    const f = v.x * sy + v.z * cy, s = v.x * cy - v.z * sy;
+    this.pitch = damp(this.pitch, -this.aimPitch * 0.55 + f * 0.004 + (this.grounded ? 0 : 0.06), 8, dt);
+    this.roll = damp(this.roll, -s * 0.006, 6, dt);
+  }
+
+  // ---- Jet -------------------------------------------------------------------------------------
+
+  fly(dt) {
+    const I = this.input, w = this.world, p = this.pos, v = this.vel;
+    // Keyboard can nudge the nose too.
+    this.aimYaw = wrapAngle(this.aimYaw + I.axis('KeyD', 'KeyA', 'ArrowRight', 'ArrowLeft') * 0.9 * dt);
+    const boost = I.down('ShiftLeft') && this.energy > 1, brake = I.down('Space');
+    if (I.touch) {
+      // On a phone the left thumb flies it: the stick turns and pitches the nose.
+      this.aimYaw = wrapAngle(this.aimYaw - I.stickX * 0.9 * dt);
+      this.aimPitch = clamp(this.aimPitch - I.stickY * (I.invert ? -1 : 1) * 1.5 * dt, -1.3, 1.3);
+    } else this.throttle = clamp(this.throttle + I.axis('KeyS', 'KeyW', 'ArrowDown', 'ArrowUp') * 0.7 * dt, 0, 1);
+    const want = brake ? 52 : boost ? 225 : 78 + this.throttle * 82;
+    let sp = v.length() || 1;
+    let dx = v.x / sp, dy = v.y / sp, dz = v.z / sp;
+    const cp = Math.cos(this.aimPitch);
+    const ax = Math.sin(this.aimYaw) * cp, ay = Math.sin(this.aimPitch), az = Math.cos(this.aimYaw) * cp;
+    const ang = Math.acos(clamp(dx * ax + dy * ay + dz * az, -1, 1));
+    const turn = (brake ? 2.5 : boost ? 1.25 : 1.9) * (0.35 + 0.65 * this.m);
+    const k = ang > 1e-4 ? Math.min(1, (turn * dt) / ang) : 1;
+    const oyaw = Math.atan2(dx, dz);
+    dx += (ax - dx) * k; dy += (ay - dy) * k; dz += (az - dz) * k;
+    const l = Math.hypot(dx, dy, dz) || 1; dx /= l; dy /= l; dz /= l;
+    sp = damp(sp, want, boost ? 1.6 : 1.1, dt);
+    sp -= dy * 14 * dt;                                   // climbing costs speed, diving gives it
+    v.set(dx * sp, dy * sp, dz * sp);
+    p.addScaledVector(v, dt);
+    p.x = clamp(p.x, -3400, 3400); p.z = clamp(p.z, -3400, 3400);
+    if (p.y > 1150) { p.y = 1150; }
+    this.speed = sp; this.boosting = boost;
+    const nyaw = Math.atan2(dx, dz), rate = wrapAngle(nyaw - oyaw) / Math.max(dt, 1e-3);
+    this.yaw = nyaw;
+    this.pitch = damp(this.pitch, -Math.asin(clamp(dy, -1, 1)), 12, dt);
+    this.roll = damp(this.roll, clamp(-rate * 0.95, -1.35, 1.35), 5, dt);
+    this.energy = Math.max(0, this.energy - (boost ? 5.5 : 1.35) * dt * (w.drain || 1));
+    this.grounded = false;
+    if (this.energy <= 0) { this.msg && this.msg('ENERGY SPENT: WALKER MODE'); this.mode = 'walk'; w.audio.ui('morph'); }
+    // Touching down turns the Talon back into a walker; hitting hard hurts.
+    const g = this.surface(p.x, p.z);
+    if (p.y < g + 3.2) {
+      const sink = -v.y, slam = Math.max(0, sink - 30) * 7 + Math.max(0, sp - 150) * 2;
+      if (slam > 0) this.hurt(slam, null);
+      p.y = g + 3.3; v.y = Math.max(v.y, 4);
+      const hs = Math.min(40, Math.hypot(v.x, v.z)); const hl = Math.hypot(v.x, v.z) || 1;
+      v.x *= hs / hl; v.z *= hs / hl;
+      this.mode = 'walk'; w.audio.ui('morph');
+      w.fx.dust(p.x, g, p.z, 6, 10); if (g < 0.3) w.fx.splash(p.x, p.z, 6);
+    }
+  }
+
+  // ---- Model -----------------------------------------------------------------------------------
+
+  pose(dt) {
+    const m = smooth(this.m), fx = this.world.fx, p = this.pos;
+    this.sync();
+    this.wings.forEach((wg, i) => { if (!wg) return; const s = i ? -1 : 1; wg.rotation.z = s * 1.2 * (1 - m); wg.rotation.y = s * -0.35 * (1 - m); });
+    if (this.grounded && this.m < 0.5) this.gait.pose(this.obj, m, JET_POSE);
+    else this.gait.dangle(this.obj, 0.8, clamp(-this.vel.y * 0.02, -0.5, 0.6), Math.max(m, 0), JET_POSE);
+    this.obj.updateWorldMatrix(true, true);
+    // Flames.
+    if (this.mode === 'jet' || this.m > 0.3) {
+      const hot = this.boosting ? 1 : 0;
+      for (const e of [this.mark.eL, this.mark.eR]) {
+        if (!e) continue;
+        e.getWorldPosition(_a);
+        fx.fire.add({ x: _a.x, y: _a.y, z: _a.z, vx: this.vel.x * 0.7, vy: this.vel.y * 0.7, vz: this.vel.z * 0.7, life: 0.07 + hot * 0.07, s0: 1.5 + hot * 1.2, s1: 0.4, r: 1.2 + hot * 2.4, g: 1.9 + hot * 0.6, b: 3.4, a: 0.9, tex: 0 });
+      }
+    }
+    if (this.jumping && this.mode === 'walk') {
+      for (const e of [this.mark.jL, this.mark.jR]) {
+        if (!e) continue;
+        e.getWorldPosition(_a);
+        fx.fire.add({ x: _a.x, y: _a.y, z: _a.z, vx: rand(-2, 2), vy: -34, vz: rand(-2, 2), life: 0.16, s0: 1.3, s1: 2.6, r: 2.6, g: 2.2, b: 3.2, a: 0.9, tex: 0 });
+        if (Math.random() < 0.5) fx.smoke.add({ x: _a.x, y: _a.y - 1, z: _a.z, vx: rand(-3, 3), vy: -14, vz: rand(-3, 3), life: rand(0.6, 1.2), s0: 1.2, s1: 5, r: 0.8, g: 0.8, b: 0.8, a: 0.25, drag: 2, tex: 1 });
+      }
+      const g = this.surface(p.x, p.z);
+      if (p.y - g < 22 && Math.random() < 0.5) { if (g < 0.3) fx.splash(p.x + rand(-3, 3), p.z + rand(-3, 3), 2); else fx.dust(p.x, g, p.z, 5, 1); }
+    }
+  }
+
+  // ---- Camera and aiming -------------------------------------------------------------------------
+
+  updateCamera(dt) {
+    const cam = this.view.camera, fx = this.world.fx, m = smooth(this.m);
+    const cp = Math.cos(this.aimPitch), sy = Math.sin(this.aimYaw), cy = Math.cos(this.aimYaw);
+    _f.set(sy * cp, Math.sin(this.aimPitch), cy * cp);
+    const back = 21 + m * 5 + (this.boosting ? 4 : 0), up = 5.6 - m * 1.4, right = 3.8 * (1 - m);
+    _a.copy(this.pos).addScaledVector(_f, -back);
+    _a.y += up; _a.x += -cy * right; _a.z += sy * right;
+    const floor = Math.max(this.surface(_a.x, _a.z), 0) + 1.6;
+    if (_a.y < floor) _a.y = floor;
+    const k = 1 - Math.exp(-dt * (16 + m * 6));
+    this.camPos.lerp(_a, this.alive ? k : 0.02);
+    cam.position.copy(this.camPos);
+    const sh = fx.shake + this.camKick;
+    this.camKick = Math.max(0, this.camKick - dt * 0.8);
+    if (sh > 0.001) { cam.position.x += rand(-1, 1) * sh * 0.5; cam.position.y += rand(-1, 1) * sh * 0.5; cam.position.z += rand(-1, 1) * sh * 0.5; }
+    if (this.alive) { _b.copy(cam.position).addScaledVector(_f, 600); } else _b.copy(this.pos);
+    cam.up.set(0, 1, 0);
+    cam.lookAt(_b);
+    if (m > 0.01) cam.rotateZ(-this.roll * 0.22 * m);
+    const fov = 62 + m * 6 + clamp((this.speed - 120) / 100, 0, 1) * 14 * m;
+    this.fov = damp(this.fov, fov, 4, dt);
+    if (Math.abs(cam.fov - this.fov) > 0.05) { cam.fov = this.fov; cam.updateProjectionMatrix(); }
+    this.view.grade.uBoost.value = damp(this.view.grade.uBoost.value, this.boosting && this.mode === 'jet' ? 1 : 0, 4, dt);
+    this.view.grade.uHurt.value = Math.max(this.hurtT * 0.8, this.hp < 250 ? 0.35 + Math.sin(this.world.time * 6) * 0.15 : 0);
+  }
+
+  // Where the crosshair falls in the world, and what it is on.
+  aimSolve() {
+    const cam = this.view.camera, w = this.world;
+    cam.getWorldDirection(_f);
+    const start = this.camPos.distanceTo(this.pos) + 6;
+    _a.copy(cam.position).addScaledVector(_f, start);
+    const R = 2600;
+    _b.copy(_a).addScaledVector(_f, R);
+    let t = R; this.aimUnit = null;
+    const g = rayGround(_a.x, _a.y, _a.z, _b.x, _b.y, _b.z, 14);
+    if (g) t = Math.hypot(g.x - _a.x, g.y - _a.y, g.z - _a.z);
+    const h = w.sweep(_a.x, _a.y, _a.z, _a.x + _f.x * t, _a.y + _f.y * t, _a.z + _f.z * t, this.team, 1.2);
+    if (h) { t = Math.hypot(h.x - _a.x, h.y - _a.y, h.z - _a.z); this.aimUnit = h.unit; }
+    this.aim.copy(_a).addScaledVector(_f, t);
+    this.aimDist = t;
+    // Missile lock: the hostile nearest the crosshair, within a cone.
+    let best = null, bestS = 0.055;
+    for (const u of w.units) {
+      if (!u.alive || u.team === this.team || u.def.structure) continue;
+      _c.set(u.pos.x - cam.position.x, u.pos.y + u.cy - cam.position.y, u.pos.z - cam.position.z);
+      const d = _c.length(); if (d > 1900 || d < 30) continue;
+      const off = Math.acos(clamp(_c.dot(_f) / d, -1, 1));
+      const s = off + (u === this.lock ? -0.02 : 0);
+      if (s < bestS) { bestS = s; best = u; }
+    }
+    if (best !== this.lock) { this.lock = best; this.lockT = 0; }
+    // Thumbs are less exact than a mouse: with a target held near the crosshair, the guns converge on it.
+    if (this.input.touch && best && !this.aimUnit) {
+      const d = Math.hypot(best.pos.x - this.pos.x, best.pos.y + best.cy - this.pos.y, best.pos.z - this.pos.z), tt = d / 800;
+      this.aim.set(best.pos.x, best.pos.y + best.cy, best.pos.z); if (best.vel) this.aim.addScaledVector(best.vel, tt);
+      this.aimDist = d; this.aimUnit = best;
+    }
+  }
+
+  weapons(dt) {
+    const I = this.input, w = this.world, fx = w.fx, mk = this.mark, jet = this.mode === 'jet';
+    this.gunT -= dt; this.heavyT -= dt; this.missT -= dt;
+    if (this.lock) this.lockT += dt;
+    if (this.m > 0.15 && this.m < 0.85) return;          // mid-transformation
+    // Guns.
+    const gun = jet ? WEAPONS.pulse : WEAPONS.autocannon;
+    if (I.mouse(0) && this.gunT <= 0) {
+      this.gunT = 1 / gun.rate;
+      const mz = this.gunSide > 0 ? mk.mL : mk.mR; this.gunSide = -this.gunSide;
+      mz.getWorldPosition(_a);
+      this.dirTo(_a, this.aim, _b);
+      w.shots.fire(gun, this.team, this, _a.x, _a.y, _a.z, _b.x, _b.y, _b.z, null, jet ? null : this.vel);
+      fx.muzzle(_a.x, _a.y, _a.z, _b.x, _b.y, _b.z, 0.8);
+      w.audio.shot('gun', _a.x, _a.y, _a.z, true);
+      this.camKick = Math.min(0.25, this.camKick + 0.02);
+    }
+    // Heavy weapon: the hammer cannon on foot, bombs in flight.
+    if (I.mouse(2) && this.heavyT <= 0) {
+      if (!jet && this.hammer > 0) {
+        this.hammer--; this.heavyT = 1 / WEAPONS.hammer.rate;
+        mk.mC.getWorldPosition(_a); this.dirTo(_a, this.aim, _b);
+        // Loft the shell a little so it reaches where the crosshair is.
+        const tt = Math.min(this.aimDist, 1600) / WEAPONS.hammer.speed; _b.y += 0.5 * WEAPONS.hammer.grav * tt / WEAPONS.hammer.speed; _b.normalize();
+        w.shots.fire(WEAPONS.hammer, this.team, this, _a.x, _a.y, _a.z, _b.x, _b.y, _b.z);
+        fx.muzzle(_a.x, _a.y, _a.z, _b.x, _b.y, _b.z, 2.4); fx.flashLight(_a.x, _a.y, _a.z, 500, 40);
+        w.audio.shot('cannon', _a.x, _a.y, _a.z, true);
+        this.camKick += 0.35; this.vel.x -= _b.x * 5; this.vel.z -= _b.z * 5;
+      } else if (jet && this.bombs > 0) {
+        this.bombs--; this.heavyT = 1 / WEAPONS.bombs.rate;
+        w.shots.fire(WEAPONS.bombs, this.team, this, this.pos.x, this.pos.y - 1.6, this.pos.z, 0, -1, 0, null, this.vel);
+        w.audio.shot('drop', this.pos.x, this.pos.y, this.pos.z, true);
+      } else if (I.hit('Mouse2')) { w.audio.ui('deny'); this.msg && this.msg(jet ? 'BOMBS EMPTY: REARM ON A PAD' : 'HAMMER EMPTY: REARM ON A PAD'); }
+    }
+    // Seeker missiles.
+    if ((I.hit('KeyF') || I.hit('Mouse1') || (I.down('KeyF') && this.missT <= 0)) && this.missT <= 0) {
+      if (this.missiles > 0) {
+        this.missiles--; this.missT = 1 / WEAPONS.seeker.rate;
+        const r = this.rack > 0 ? mk.rL : mk.rR; this.rack = -this.rack;
+        r.getWorldPosition(_a);
+        const cp = Math.cos(this.aimPitch + 0.25);
+        _b.set(Math.sin(this.aimYaw) * cp, Math.sin(this.aimPitch + 0.25), Math.cos(this.aimYaw) * cp);
+        w.shots.fire(WEAPONS.seeker, this.team, this, _a.x, _a.y, _a.z, _b.x, _b.y, _b.z, this.lock && this.lockT > 0.35 ? this.lock : null, this.vel);
+        w.audio.shot('missile', _a.x, _a.y, _a.z, true);
+      } else if (I.hit('KeyF') || I.hit('Mouse1')) { w.audio.ui('deny'); this.msg && this.msg('MISSILES EMPTY: REARM ON A PAD'); }
+    }
+    // Where a bomb released now would land.
+    if (jet) {
+      let x = this.pos.x, y = this.pos.y, z = this.pos.z, vy = this.vel.y; const h = 0.15;
+      for (let i = 0; i < 90; i++) { vy -= 9.8 * h; x += this.vel.x * h; y += vy * h; z += this.vel.z * h; if (y < Math.max(heightAt(x, z), 0)) break; }
+      this.bombAt.set(x, Math.max(heightAt(x, z), 0), z);
+    }
+  }
+
+  dirTo(from, to, out) {
+    out.subVectors(to, from);
+    const d = out.length();
+    if (d < 12) { const cp = Math.cos(this.aimPitch); out.set(Math.sin(this.aimYaw) * cp, Math.sin(this.aimPitch), Math.cos(this.aimYaw) * cp); return out; }
+    return out.multiplyScalar(1 / d);
+  }
+}
