@@ -162,13 +162,11 @@ export class Hud {
       g.fillStyle = onIt ? '#ff4433' : '#ffffff'; g.fillRect(lx - 1, ly - 1, 2, 2);
     }
 
-    // Crosshair, or the gun sight when zoomed.
+    // Crosshair.
     const onFoe = player.aimUnit && player.aimUnit.team !== player.team;
     const tgt = player.aimUnit || (lock && lock.alive ? lock : null);
-    const scope = player.zk > 0.5;
     this.hitT -= dt;
-    if (scope) this.scope(player, world, onFoe, tgt && tgt.alive ? tgt : null);
-    else {
+    {
       g.strokeStyle = onFoe ? '#ff4433' : 'rgba(255,255,255,0.9)'; g.lineWidth = 2;
       const gap = 7 + (this.hitT > 0 ? 3 : 0), len = 9;
       g.beginPath();
@@ -183,6 +181,14 @@ export class Hud {
         if (!tgt.invulnerable) this.bar(cx - tw, ty + 8 * s, tw * 2, this.touch ? 7 : 9, tgt.hp / tgt.maxHp, COL[tgt.team]);
         this.text(Math.round(player.aimDist) + ' m', cx + 20, cy + 30, 12, 'rgba(255,255,255,0.7)');
       }
+    }
+    // Zoomed in: the display stays as it is, with four corner marks round the centre and the magnification.
+    if (player.zoom) {
+      const r = 58 * s, t = 13 * s;
+      g.strokeStyle = 'rgba(140,225,255,0.85)'; g.lineWidth = 1.5; g.beginPath();
+      for (const [ax, ay] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { g.moveTo(cx + ax * r, cy + ay * (r - t)); g.lineTo(cx + ax * r, cy + ay * r); g.lineTo(cx + ax * (r - t), cy + ay * r); }
+      g.stroke();
+      this.text(`ZOOM ${ZOOM_X[player.zoom]}×`, cx, cy + r + 17 * s, 13, 'rgba(140,225,255,0.95)', 'center', 700);
     }
     // Bomb sight in flight, mortar sight on foot: an outline of the blast on the ground where the bomb
     // would land, with the seconds it takes to get there.
@@ -275,7 +281,7 @@ export class Hud {
     // hit the Talon; a missile homing on it shows as a blinking arrowhead on the same ring.
     const ring = Math.min(w, h) * 0.3;
     // Bearing of a world point on the ring: straight ahead is the top, behind is the bottom.
-    const bearing = (x, z) => { const rel = Math.atan2(x - player.pos.x, z - player.pos.z) - player.aimYaw; return Math.atan2(-Math.cos(rel), -Math.sin(rel)); };
+    const bearing = (x, z) => { const rel = Math.atan2(x - player.pos.x, z - player.pos.z) - player.heading; return Math.atan2(-Math.cos(rel), -Math.sin(rel) * player.inv); };
     for (const hd of player.hits) {
       const a = bearing(hd.x, hd.z), k = clamp(hd.t / 1.2, 0, 1);
       g.globalAlpha = 0.25 + 0.75 * k; g.strokeStyle = RED; g.lineWidth = (3 + 4 * k) * s; g.lineCap = 'round';
@@ -319,92 +325,6 @@ export class Hud {
   }
 
   // The gun sight shown when zoomed: a ring that carries the compass, a fine reticle, and read-outs.
-  scope(player, world, onFoe, tgt) {
-    const g = this.g, w = this.w, h = this.h, s = this.s, cx = w / 2, cy = h / 2;
-    const C = (a) => `rgba(127,233,255,${a})`, HOT = '#ff4433';
-    const R = Math.min(h * 0.46, w * 0.34), k = clamp((player.zk - 0.5) * 2, 0, 1);
-    g.save();
-    g.globalAlpha = k;
-    // Everything outside the sight goes dark.
-    const shade = g.createRadialGradient(cx, cy, R, cx, cy, R * 1.6);
-    shade.addColorStop(0, 'rgba(2,9,14,0)'); shade.addColorStop(0.06, 'rgba(2,9,14,0.62)'); shade.addColorStop(1, 'rgba(2,9,14,0.86)');
-    g.fillStyle = shade; g.fillRect(0, 0, w, h);
-    // A faint line sweeps down the glass.
-    const sy = cy - R + ((this.t * 0.22) % 1) * 2 * R, sw = Math.sqrt(Math.max(0, R * R - (sy - cy) * (sy - cy)));
-    g.strokeStyle = C(0.1); g.lineWidth = 2; g.beginPath(); g.moveTo(cx - sw, sy); g.lineTo(cx + sw, sy); g.stroke();
-
-    // The ring, with the compass marked round it: the heading is at the top.
-    g.strokeStyle = C(0.55); g.lineWidth = 1; g.beginPath(); g.arc(cx, cy, R, 0, 6.283); g.stroke();
-    const hdg = ((-player.aimYaw * 180 / Math.PI) % 360 + 360) % 360;
-    g.beginPath();
-    for (let b = 0; b < 360; b += 5) {
-      const a = (b - hdg) * Math.PI / 180, len = (b % 45 === 0 ? 11 : b % 15 === 0 ? 7 : 3.5) * s, sa = Math.sin(a), ca = Math.cos(a);
-      g.moveTo(cx + sa * R, cy - ca * R); g.lineTo(cx + sa * (R - len), cy - ca * (R - len));
-    }
-    g.strokeStyle = C(0.7); g.stroke();
-    for (let b = 0; b < 360; b += 45) {
-      const a = (b - hdg) * Math.PI / 180;
-      this.text(b % 90 === 0 ? 'NESW'[b / 90] : String(b).padStart(3, '0'), cx + Math.sin(a) * (R - 22 * s), cy - Math.cos(a) * (R - 22 * s) + 4 * s, b % 90 === 0 ? 13 : 10, C(b % 90 === 0 ? 0.95 : 0.6), 'center', 600);
-    }
-    // Heading in a box at the top, under a pointer.
-    g.fillStyle = C(0.9); g.beginPath(); g.moveTo(cx, cy - R + 2); g.lineTo(cx - 5 * s, cy - R - 7 * s); g.lineTo(cx + 5 * s, cy - R - 7 * s); g.closePath(); g.fill();
-    g.fillStyle = 'rgba(2,9,14,0.6)'; g.fillRect(cx - 22 * s, cy - R + 36 * s, 44 * s, 18 * s);
-    g.strokeStyle = C(0.6); g.strokeRect(cx - 22 * s + 0.5, cy - R + 36 * s + 0.5, 44 * s, 18 * s);
-    this.text(String(Math.round(hdg) % 360).padStart(3, '0'), cx, cy - R + 50 * s, 13, C(1), 'center', 700);
-
-    // Four bright arcs turn slowly inside the ring.
-    g.strokeStyle = C(0.45); g.lineWidth = 2.5 * s;
-    for (let i = 0; i < 4; i++) { const a = this.t * 0.12 + i * Math.PI / 2 + Math.PI / 4; g.beginPath(); g.arc(cx, cy, R * 0.8, a - 0.2, a + 0.2); g.stroke(); }
-    g.strokeStyle = C(0.22); g.lineWidth = 1; g.beginPath(); g.arc(cx, cy, R * 0.4, 0, 6.283); g.stroke();
-
-    // Reticle: fine lines with a gap at the centre, and marks along them.
-    const col = onFoe ? HOT : C(0.9), gap = (10 + (this.hitT > 0 ? 5 : 0)) * s;
-    g.strokeStyle = col; g.lineWidth = 1;
-    g.beginPath();
-    g.moveTo(cx - R * 0.72, cy); g.lineTo(cx - gap, cy); g.moveTo(cx + gap, cy); g.lineTo(cx + R * 0.72, cy);
-    g.moveTo(cx, cy - R * 0.4); g.lineTo(cx, cy - gap); g.moveTo(cx, cy + gap); g.lineTo(cx, cy + R * 0.72);
-    for (let i = 1; i <= 6; i++) {
-      const o = i * R * 0.1, t = (i % 2 ? 3 : 6) * s;
-      g.moveTo(cx - o, cy - t); g.lineTo(cx - o, cy + t); g.moveTo(cx + o, cy - t); g.lineTo(cx + o, cy + t);
-      g.moveTo(cx - t, cy + o); g.lineTo(cx + t, cy + o);
-    }
-    g.stroke();
-    g.fillStyle = col; g.fillRect(cx - 1, cy - 1, 2, 2);
-    // Corner brackets round the centre.
-    const q = R * 0.2, ql = 9 * s;
-    g.strokeStyle = C(0.6); g.lineWidth = 1.5; g.beginPath();
-    for (const [ax, ay] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { g.moveTo(cx + ax * q, cy + ay * (q - ql)); g.lineTo(cx + ax * q, cy + ay * q); g.lineTo(cx + ax * (q - ql), cy + ay * q); }
-    g.stroke();
-
-    // Elevation scale on the left: the marks slide past a fixed pointer.
-    const ex = cx - R * 0.62, eh = R * 0.34, deg = player.aimPitch * 180 / Math.PI, px = eh / 15;
-    g.strokeStyle = C(0.5); g.lineWidth = 1; g.beginPath(); g.moveTo(ex, cy - eh); g.lineTo(ex, cy + eh);
-    for (let e = Math.ceil((deg - 15) / 5) * 5; e <= deg + 15; e += 5) { const y = cy + (deg - e) * px; g.moveTo(ex, y); g.lineTo(ex - (e % 10 === 0 ? 9 : 5) * s, y); }
-    g.stroke();
-    g.fillStyle = C(0.9); g.beginPath(); g.moveTo(ex + 2, cy); g.lineTo(ex + 9 * s, cy - 4 * s); g.lineTo(ex + 9 * s, cy + 4 * s); g.closePath(); g.fill();
-    this.text(`${deg >= 0 ? '+' : '−'}${Math.abs(deg).toFixed(0).padStart(2, '0')}°`, ex - 12 * s, cy + eh + 16 * s, 11, C(0.85), 'center', 600);
-    this.text('ELV', ex - 12 * s, cy - eh - 8 * s, 10, C(0.55), 'center', 600);
-
-    // Read-outs: range under the reticle, magnification beside it.
-    const rng = player.aimDist >= 2590 ? '----' : String(Math.round(player.aimDist)).padStart(4, '0');
-    this.text('RNG', cx - 34 * s, cy + R * 0.86, 10, C(0.55), 'right', 600);
-    this.text(`${rng} M`, cx - 28 * s, cy + R * 0.86, 15, C(1), 'left', 700);
-    this.text(`×${ZOOM_X[player.zoom] || 1}`, cx + R * 0.62, cy + R * 0.52, 20, C(1), 'center', 700);
-    this.text('ZOOM', cx + R * 0.62, cy + R * 0.52 - 20 * s, 10, C(0.55), 'center', 600);
-
-    // What the sight is on.
-    if (tgt) {
-      const tx = cx + R * 0.26, ty = cy - R * 0.5, tc = COL[tgt.team], sp = Math.hypot(tgt.vel.x, tgt.vel.y, tgt.vel.z) * 3.6;
-      const td = Math.hypot(tgt.pos.x - player.pos.x, tgt.pos.y - player.pos.y, tgt.pos.z - player.pos.z);
-      g.strokeStyle = tc; g.lineWidth = 1.5; g.beginPath(); g.moveTo(tx - 7 * s, ty - 12 * s); g.lineTo(tx - 7 * s, ty + 36 * s); g.stroke();
-      this.text((NAMES[tgt.type] || tgt.type).toUpperCase(), tx, ty, 14, tc, 'left', 700);
-      this.text(`DST ${Math.round(td)} M`, tx, ty + 15 * s, 11, C(0.9), 'left', 600);
-      this.text(`SPD ${Math.round(sp)} KM/H`, tx, ty + 28 * s, 11, C(0.9), 'left', 600);
-      if (!tgt.invulnerable) this.bar(tx, ty + 34 * s, 78 * s, 6, tgt.hp / tgt.maxHp, tc);
-    }
-    g.restore();
-  }
-
   wrap(text, width, size) {
     const g = this.g; g.font = `500 ${Math.round(size * this.s)}px ${FONT}`;
     const out = []; let line = '';
@@ -424,7 +344,7 @@ export class Hud {
     const put = (x, z, col, size, square, ring) => {
       const dx = x - player.pos.x, dz = z - player.pos.z;
       // Forward is up; +X is the machine's left.
-      let px = -(dx * cyw - dz * sy), py = -(dx * sy + dz * cyw);
+      let px = -(dx * cyw - dz * sy), py = -(dx * sy + dz * cyw) * player.inv;   // on its back the view faces the other way
       const d = Math.hypot(px, py), k = d > range ? range / d : 1;
       px = cx + (px * k / range) * R; py = cy + (py * k / range) * R;
       g.fillStyle = col;

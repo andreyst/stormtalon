@@ -209,7 +209,7 @@ async function main() {
     const t0 = performance.now();
     if (state === 'play' || state === 'end') {
       sim(dt);
-      audio.listen(cam.position, player.aimYaw);
+      audio.listen(cam.position, player.heading);
       audio.engine(player.mode === 'jet', player.speed, player.boosting, player.jumping, player.alive);
       view.focusShadow(player.pos, player.mode === 'jet' ? 380 : 150);
     } else {

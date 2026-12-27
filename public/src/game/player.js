@@ -26,6 +26,7 @@ export class Player {
     this.yaw = 0; this.pitch = 0; this.roll = 0;       // attitude of the hull
     this.aimYaw = 0; this.aimPitch = 0;                // where the pilot is looking
     this.mode = 'walk'; this.m = 0;                    // m: 0 walker .. 1 jet
+    this.attY = 0; this.attP = 0; this.camRoll = 0; this.idleP = 0;   // flight attitude (heading, pitch), left-over camera roll, seconds without a pitch input
     this.zoom = 0; this.zk = 0;                        // zoom step, and how far the view has moved into the sight (0..1)
     this.speed = 0; this.throttle = 0.6;
     this.grounded = true; this.isAir = false; this.jumping = false;
@@ -100,6 +101,30 @@ export class Player {
     this.onDeath && this.onDeath();
   }
 
+  // -1 while the aim has gone over the top in flight (the machine is on its back), else 1.
+  get inv() { return this.mode === 'jet' && Math.cos(this.aimPitch) < 0 ? -1 : 1; }
+  // The compass direction the view faces.
+  get heading() { return this.inv < 0 ? wrapAngle(this.aimYaw + Math.PI) : this.aimYaw; }
+
+  // Put the aim and the machine the right way up without changing where either points: the same
+  // direction written as a heading and a pitch within a quarter turn of level. The half roll this
+  // leaves over is played out by the model's roll and the camera's.
+  upright() {
+    if (Math.cos(this.aimPitch) < 0) { this.aimYaw = wrapAngle(this.aimYaw + Math.PI); this.aimPitch = wrapAngle(Math.PI - this.aimPitch); this.camRoll = Math.PI; }
+    if (Math.cos(this.attP) < 0) { this.attY = wrapAngle(this.attY + Math.PI); this.attP = wrapAngle(Math.PI - this.attP); }
+    if (Math.cos(this.pitch) < 0) { this.yaw = wrapAngle(this.yaw + Math.PI); this.pitch = wrapAngle(Math.PI - this.pitch); this.roll = wrapAngle(this.roll + Math.PI); }
+  }
+
+  // Changing shape: sprint does not carry over as afterburner (nor the other way), the zoom is put away,
+  // and a walker is always the right way up.
+  modeCheck() {
+    if (this.mode === this.lastMode) return;
+    this.lastMode = this.mode; if (this.input.cancelBoost) this.input.cancelBoost();
+    this.zoom = 0;
+    if (this.mode === 'walk') { this.upright(); this.aimPitch = clamp(this.aimPitch, -0.75, 1.05); }
+    else { this.attY = this.yaw; this.attP = -this.pitch; this.idleP = 0; }
+  }
+
   toggle() {
     const fx = this.world.fx, p = this.pos;
     if (this.mode === 'walk') {
@@ -121,17 +146,20 @@ export class Player {
   update(dt) {
     if (!this.alive) { this.vel.y -= 20 * dt; this.pos.addScaledVector(this.vel, dt); const g = this.surface(this.pos.x, this.pos.z) + 2; if (this.pos.y < g) { this.pos.y = g; this.vel.set(0, 0, 0); } this.roll += dt * 0.6; this.sync(); this.updateCamera(dt); return; }
     const I = this.input, w = this.world;
+    this.modeCheck();   // a change since last frame: a crash, a landing, energy spent
     // Zoom: Z or C steps through 1x, 3x and 7x; the mouse wheel steps in and out.
     if (I.hit('KeyZ') || I.hit('KeyC')) this.zoom = (this.zoom + 1) % ZOOM.length;
     if (I.wheel) this.zoom = clamp(this.zoom - Math.sign(I.wheel), 0, ZOOM.length - 1);
     // The view turns more slowly the further in it is zoomed, so the aim stays steady.
     const fine = Math.tan(this.view.camera.fov * Math.PI / 360) / Math.tan(31 * Math.PI / 180);
     const sens = 0.0021 * I.sens * Math.min(1, fine);
-    this.aimYaw = wrapAngle(this.aimYaw - I.dx * sens);
-    this.aimPitch = clamp(this.aimPitch - I.dy * sens * (I.invert ? -1 : 1), this.mode === 'jet' ? -1.3 : -0.75, this.mode === 'jet' ? 1.3 : 1.05);
+    // In flight the nose can be pulled right over the top: the pitch is not stopped at straight up or
+    // straight down. On its back, left and right swap so that they still match what the pilot sees.
+    this.aimYaw = wrapAngle(this.aimYaw - I.dx * sens * this.inv);
+    const dp = I.dy * sens * (I.invert ? -1 : 1);
+    this.aimPitch = this.mode === 'jet' ? wrapAngle(this.aimPitch - dp) : clamp(this.aimPitch - dp, -0.75, 1.05);
     if (I.hit('KeyE') || I.hit('Tab')) this.toggle();
-    // Sprint does not carry over as afterburner when the machine changes shape, nor the other way.
-    if (this.mode !== this.lastMode) { this.lastMode = this.mode; if (I.cancelBoost) I.cancelBoost(); }
+    this.modeCheck();
     // The legs come down faster when the ground is close, so a landing is met on its feet.
     const low = this.pos.y - this.surface(this.pos.x, this.pos.z) < STAND + 8;
     this.m = clamp(this.m + (this.mode === 'jet' ? dt / 0.75 : -dt / (low ? 0.35 : 0.75)), 0, 1);
@@ -267,13 +295,13 @@ export class Player {
   fly(dt) {
     const I = this.input, w = this.world, p = this.pos, v = this.vel;
     // Keyboard can nudge the nose too.
-    this.aimYaw = wrapAngle(this.aimYaw + I.axis('KeyD', 'KeyA', 'ArrowRight', 'ArrowLeft') * 0.9 * dt);
+    this.aimYaw = wrapAngle(this.aimYaw + I.axis('KeyD', 'KeyA', 'ArrowRight', 'ArrowLeft') * 0.9 * dt * this.inv);
     const boost = I.down('ShiftLeft') && this.energy > 1, brake = I.down('Space');
     if (I.touch) {
       // On a phone the left thumb flies it: the stick turns and pitches the nose.
       const fine = this.zoom ? 0.45 : 1;
-      this.aimYaw = wrapAngle(this.aimYaw - I.stickX * 0.9 * fine * dt);
-      this.aimPitch = clamp(this.aimPitch - I.stickY * (I.invert ? -1 : 1) * 1.5 * fine * dt, -1.3, 1.3);
+      this.aimYaw = wrapAngle(this.aimYaw - I.stickX * 0.9 * fine * dt * this.inv);
+      this.aimPitch = wrapAngle(this.aimPitch - I.stickY * (I.invert ? -1 : 1) * 1.5 * fine * dt);
     } else this.throttle = clamp(this.throttle + I.axis('KeyS', 'KeyW', 'ArrowDown', 'ArrowUp') * 0.7 * dt, 0, 1);
     const want = brake ? 52 : boost ? 225 : 78 + this.throttle * 82;
     let sp = v.length() || 1;
@@ -294,10 +322,22 @@ export class Player {
     if (p.y > 1150) { p.y = 1150; }
     this.speed = sp; this.boosting = boost; this.sprinting = false;
     if (this.energy <= 1 && I.cancelBoost) I.cancelBoost();
-    const nyaw = Math.atan2(dx, dz), rate = wrapAngle(nyaw - oyaw) / Math.max(dt, 1e-3);
+    // Attitude. A direction can be written two ways: heading and pitch with the machine upright, or the
+    // opposite heading and the pitch carried on past vertical with it on its back. Whichever is nearer
+    // to last frame's is the one it is in, so a loop goes over the top inverted instead of snapping upright.
+    const Y1 = Math.atan2(dx, dz), P1 = Math.asin(clamp(dy, -1, 1)), Y2 = wrapAngle(Y1 + Math.PI), P2 = wrapAngle(Math.PI - P1);
+    const c1 = Math.abs(wrapAngle(Y1 - this.attY)) + Math.abs(wrapAngle(P1 - this.attP)), c2 = Math.abs(wrapAngle(Y2 - this.attY)) + Math.abs(wrapAngle(P2 - this.attP));
+    const nyaw = c1 <= c2 ? Y1 : Y2, np = c1 <= c2 ? P1 : P2, level = Math.cos(np);
+    const rate = (wrapAngle(nyaw - this.attY) / Math.max(dt, 1e-3)) * level;   // turn rate as the pilot sees it; near vertical a heading means little
+    this.attY = nyaw; this.attP = np;
     this.yaw = nyaw;
-    this.pitch = damp(this.pitch, -Math.asin(clamp(dy, -1, 1)), 12, dt);
+    this.pitch += wrapAngle(-np - this.pitch) * (1 - Math.exp(-12 * dt));
     this.roll = damp(this.roll, clamp(-rate * 0.95, -1.35, 1.35), 5, dt);
+    // Left alone on its back for a moment, it rolls the right way up. So does a machine whose aim and
+    // attitude have ended up on different sides (after a snap turn).
+    const pulling = Math.abs(I.dy) > 0 || Math.abs(I.stickY || 0) > 0.15;
+    this.idleP = pulling ? 0 : this.idleP + dt;
+    if ((this.inv < 0 && this.idleP > 0.9) || (ang < 0.35 && Math.abs(level) > 0.5 && Math.abs(Math.cos(this.aimPitch)) > 0.5 && (this.inv < 0) !== (level < 0))) this.upright();
     this.energy = Math.max(0, this.energy - (boost ? 5.5 : 1.35) * dt * (w.drain || 1));
     this.grounded = false;
     if (this.energy <= 0) { this.msg && this.msg('ENERGY SPENT: WALKER MODE'); this.mode = 'walk'; w.audio.ui('morph'); }
@@ -354,8 +394,11 @@ export class Player {
     if (!this.alive) this.zoom = 0;
     const z = this.zk = damp(this.zk, this.zoom ? 1 : 0, 12, dt);
     const back = (21 + m * 5 + (this.boosting ? 4 : 0)) * (1 - z) - (6.5 + m * 3) * z, up = (5.6 - m * 1.4) * (1 - z) + 1.2 * z, right = 3.8 * (1 - m) * (1 - z);
+    // "Up" for the camera is the machine's own up in flight (so a loop is seen from behind all the way
+    // round) and the world's on foot.
+    const sp = Math.sin(this.aimPitch), ux = -sy * sp * m, uy = 1 - m + cp * m, uz = -cy * sp * m, ul = Math.hypot(ux, uy, uz) || 1;
     _a.copy(this.pos).addScaledVector(_f, -back);
-    _a.y += up; _a.x += -cy * right; _a.z += sy * right;
+    _a.x += (ux / ul) * up - cy * right; _a.y += (uy / ul) * up; _a.z += (uz / ul) * up + sy * right;
     const floor = Math.max(this.surface(_a.x, _a.z), 0) + 1.6;
     if (_a.y < floor) _a.y = floor;
     const k = 1 - Math.exp(-dt * (16 + m * 6));
@@ -365,9 +408,13 @@ export class Player {
     this.camKick = Math.max(0, this.camKick - dt * 0.8);
     if (sh > 0.001 && !this.zoom) { cam.position.x += rand(-1, 1) * sh * 0.5; cam.position.y += rand(-1, 1) * sh * 0.5; cam.position.z += rand(-1, 1) * sh * 0.5; }
     if (this.alive) { _b.copy(cam.position).addScaledVector(_f, 600); } else _b.copy(this.pos);
-    cam.up.set(0, 1, 0);
+    if (this.alive) cam.up.set(-sy * sp, cp, -cy * sp); else cam.up.set(0, 1, 0);
     cam.lookAt(_b);
-    if (m > 0.01) cam.rotateZ(-this.roll * 0.22 * m);
+    cam.up.set(0, 1, 0);
+    // Rolling upright after a loop: the view follows the machine round rather than jumping.
+    this.camRoll = damp(this.camRoll, 0, 5, dt);
+    const bank = -Math.sin(this.roll) * 0.22 * m;
+    if (m > 0.01 || this.camRoll > 0.002) cam.rotateZ(bank + this.camRoll);
     const fov = this.zoom ? ZOOM[this.zoom] : 62 + m * 6 + clamp((this.speed - 120) / 100, 0, 1) * 14 * m + (this.sprinting && this.mode === 'walk' ? 7 : 0);
     this.fov = damp(this.fov, fov, this.zoom || z > 0.05 ? 11 : 4, dt);
     if (Math.abs(cam.fov - this.fov) > 0.05) { cam.fov = this.fov; cam.updateProjectionMatrix(); }
