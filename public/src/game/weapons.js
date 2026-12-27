@@ -77,7 +77,7 @@ export class Projectiles {
 
   update(dt) {
     const { p, v, life, fuse, w: ws, team, world } = this;
-    const fx = world.fx, st = fx.streaks;
+    const fx = world.fx, st = fx.streaks, solid = world.anchorSolid;
     st.begin();
     for (let i = 0; i < this.n; i++) {
       const w = ws[i];
@@ -94,6 +94,7 @@ export class Projectiles {
           const g = heightAt(bx, bz);
           if (by < g) { this.impact(i, bx, g + 0.3, bz, null, 'ground'); dead = true; }
           else if (by < 0) { this.impact(i, bx, 0.1, bz, null, 'water'); dead = true; }
+          else if (solid && (solid.inside(bx, by, bz) || solid.inside((ax + bx) / 2, (ay + by) / 2, (az + bz) / 2))) { this.impact(i, bx, by, bz, null, 'ground'); dead = true; }
           else if (fuse[i] > 0 && w.life - life[i] >= fuse[i]) { this.impact(i, bx, by, bz, null, 'air'); dead = true; }
         }
       }
@@ -141,6 +142,7 @@ export class Projectiles {
       else {
         const g = heightAt(m.x, m.z);
         if (m.y < g) { boom = true; m.y = g + 0.5; surface = 'ground'; } else if (m.y < 0) { boom = true; m.y = 0.2; surface = 'water'; }
+        else if (world.anchorSolid && world.anchorSolid.inside(m.x, m.y, m.z)) { boom = true; surface = 'ground'; }
       }
       if (boom) {
         fx.explode(m.x, m.y, m.z, unit && unit.isPlayer ? 2.2 : w.splash * 0.55, unit ? 'air' : surface);

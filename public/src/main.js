@@ -5,6 +5,7 @@ import { buildHeights, bakeSunShade, heightAt } from './world/height.js';
 import { createTerrain, loadGroundTextures } from './world/terrain.js';
 import { createWater } from './world/water.js';
 import { createAnchor } from './world/anchor.js';
+import { AnchorSolid } from './world/anchor-shape.js';
 import { createForest } from './world/forest.js';
 import { createStormWall } from './world/stormwall.js';
 import { SUN_DIR } from './world/sky.js';
@@ -67,7 +68,7 @@ async function main() {
   const audio = new Audio(), input = new Input($('view')), hud = new Hud($('hud'));
   const fx = new FX(view.scene, view.quality);
   const world = new World(view, fx, audio);
-  world.anchor = region.anchor;
+  world.anchor = region.anchor; world.anchorSolid = region.anchor ? new AnchorSolid(region.anchor) : null;
   let player = null, mission = null, hazards = null;
   let state = 'menu', time = 0, frames = 0;
 

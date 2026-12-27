@@ -198,7 +198,7 @@ export class Hud {
     this.bar(bx, by + gapY * 2, bw, bh, player.energy / 100, player.energy < 25 ? '#ff9a2e' : '#ffd34d', 'ENERGY');
     this.text(jet ? 'JET' : 'WALKER', tx, by + bh, touch ? 17 : 26, '#fff', 'left', 700);
     this.text(`${Math.round(player.speed * 3.6)} km/h`, tx, by + gapY + bh - 1, touch ? 13 : 16, 'rgba(255,255,255,0.85)');
-    const alt = player.pos.y - Math.max(world.surfaceAt(player.pos.x, player.pos.z), 0) - (jet ? 0 : 5.25);
+    const alt = player.pos.y - Math.max(player.surface(player.pos.x, player.pos.z), 0) - (jet ? 0 : 5.25);
     this.text(`ALT ${Math.max(0, Math.round(alt))} m`, tx, by + gapY * 2 + bh - 1, touch ? 13 : 16, 'rgba(255,255,255,0.85)');
 
     // Weapons, bottom right.

@@ -5,6 +5,7 @@ import { TYPES, TEAM } from './units.js';
 import { WEAPONS } from './weapons.js';
 import { Leg, Gait } from './legs.js';
 import { heightAt, rayGround } from '../world/height.js';
+import { FOOT } from '../world/anchor-shape.js';
 import { clamp, damp, wrapAngle, rand, smooth } from '../util.js';
 
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _f = new THREE.Vector3();
@@ -50,11 +51,18 @@ export class Player {
       return { leg, hx: leg.hip.position.x * 1.25, hz: leg.hip.position.z + 0.5, group: i };
     });
     this.gait = new Gait(legs, { stride: 2.6, stepTime: 0.28, lift: 1.3, stand: STAND, period: 0.64, swing: 0.5, lead: 0.72 });
-    this.surface = (x, z) => world.surfaceAt(x, z);
+    // What is underfoot: the ground, a deck, or the highest part of the Anchor that is below the machine.
+    // Anything whose top is below the middle of the body counts, with room for the ground rising ahead on a
+    // steep branch. (A branch that high overhead cannot be confused with it: the body would be touching it.)
+    this.surface = (x, z) => world.surfaceAt(x, z, this.pos.y + 2);
+    // Where a foot can come down. A leading foot on a slope lands higher than the body stands, so it looks
+    // further up; a foot past the edge of a deck or a branch hangs, it does not reach for the ground far below.
+    this.gnd = 0;
+    this.footing = (x, z) => Math.max(world.surfaceAt(x, z, this.pos.y + 8), this.gnd - 3);
   }
 
   place(x, z, yaw = 0) {
-    this.pos.set(x, this.surface(x, z) + STAND, z);
+    this.pos.set(x, this.world.surfaceAt(x, z) + STAND, z);
     this.vel.set(0, 0, 0); this.yaw = this.aimYaw = yaw; this.aimPitch = 0; this.pitch = this.roll = 0;
     this.mode = 'walk'; this.m = 0; this.grounded = true; this.gait.ready = false;
     this.sync();
@@ -145,8 +153,13 @@ export class Player {
       }
     }
     // Buildings stop a walker; flying into one, or into a ship, costs armour.
-    const hitU = w.collide(this.pos, 3.4);
-    if (hitU && this.mode === 'jet') {
+    const hitU = w.collide(this.pos, 3.4, this.mode === 'jet' ? 3.4 : FOOT);
+    if (hitU && this.mode === 'jet' && hitU === w.anchor && w.hitNy > 0.2) {
+      // Came down on the upper side of a part of the Anchor, however steep: that is a landing, not a crash.
+      const sink = -this.vel.y;
+      if (sink > 48) this.hurt(Math.min((sink - 48) * 4, 220), null);
+      this.vel.y = Math.max(this.vel.y, 0); this.mode = 'walk'; w.audio.ui('morph');
+    } else if (hitU && this.mode === 'jet') {
       this.hurt(140 + this.speed * 0.6, null); w.fx.spark(this.pos.x, this.pos.y, this.pos.z, 14); w.fx.shake = 1;
       this.vel.multiplyScalar(-0.25); this.vel.y = 12; this.mode = 'walk'; w.audio.ui('morph'); w.audio.hit(this.pos.x, this.pos.y, this.pos.z, true);
     }
@@ -208,11 +221,11 @@ export class Player {
       if (run > 0.2 && (ahead - ground) / run > 1.25) { v.x *= 0.5; v.z *= 0.5; nx = p.x; nz = p.z; }
     }
     p.x = clamp(nx, -3150, 3150); p.z = clamp(nz, -3150, 3150);
-    const g2 = this.surface(p.x, p.z), rest = g2 + STAND;
+    const g2 = this.gnd = this.surface(p.x, p.z), rest = g2 + STAND;
     if (this.grounded) {
       // The legs run as fast as legs can; anything beyond that is slide.
       const gs = Math.hypot(v.x, v.z), gk = gs > 24 ? 24 / gs : 1;
-      const y = this.gait.update(dt, p.x, p.z, this.yaw, v.x * gk, v.z * gk, this.surface, (l) => {
+      const y = this.gait.update(dt, p.x, p.z, this.yaw, v.x * gk, v.z * gk, this.footing, (l) => {
         const wet = l.pos.y < 0.3;
         if (wet) fx.splash(l.pos.x, l.pos.z, 1.6); else fx.dust(l.pos.x, l.pos.y, l.pos.z, 1.5, 2);
         w.audio.step(l.pos.x, l.pos.y, l.pos.z, 1);
@@ -229,7 +242,7 @@ export class Player {
         if (hard > 48) this.hurt(Math.min((hard - 48) * 4, 220), null);
         if (hard > 8) { fx.dust(p.x, g2, p.z, 3 + hard * 0.2, 8); w.audio.step(p.x, p.y, p.z, 2 + hard * 0.1); fx.shake = Math.min(1.2, fx.shake + hard * 0.02); if (g2 < 0.3) fx.splash(p.x, p.z, 5); }
         // It lands crouched, and rises as the legs take the weight.
-        p.y = clamp(p.y, rest - 1.9, rest - Math.min(1.1, hard * 0.04)); v.y = 0; this.grounded = true; this.crouch = rest - p.y; this.gait.plant(p.x, p.z, this.yaw, this.surface);
+        p.y = clamp(p.y, rest - 1.9, rest - Math.min(1.1, hard * 0.04)); v.y = 0; this.grounded = true; this.crouch = rest - p.y; this.gait.plant(p.x, p.z, this.yaw, this.footing);
       }
       this.energy = Math.min(MAX.energy, this.energy + (thrust ? 0 : 2.5) * dt);
     }

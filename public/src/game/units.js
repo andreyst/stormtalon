@@ -235,6 +235,17 @@ function fly(u, gx, gy, gz, dt, speed) {
   const ax = u.pos.x + dx * sp * 2.2, az = u.pos.z + dz * sp * 2.2;
   const floor = Math.max(heightAt(ax, az), heightAt(u.pos.x + dx * sp, u.pos.z + dz * sp), heightAt(u.pos.x, u.pos.z), 0) + (def.minAlt || 55);
   if (u.pos.y + dy * sp * 2.2 < floor) { gx = u.pos.x + dx * 300; gz = u.pos.z + dz * 300; gy = Math.max(gy, floor + 200); }
+  // The Anchor is solid: steer round it, on the side the machine is already heading.
+  const S = u.world.anchorSolid;
+  if (S) {
+    const px = u.pos.x + dx * sp * 1.6, py = u.pos.y + dy * sp * 1.6, pz = u.pos.z + dz * sp * 1.6;
+    const reach = Math.max(S.reach(py), S.reach(u.pos.y));
+    if (reach > 0 && Math.hypot(px - S.x, pz - S.z) < reach + 70) {
+      let rx = u.pos.x - S.x, rz = u.pos.z - S.z; const rl = Math.hypot(rx, rz) || 1; rx /= rl; rz /= rl;
+      const side = -rz * dx + rx * dz > 0 ? 1 : -1;
+      gx = u.pos.x + (-rz * side * 0.8 + rx * 0.6) * 500; gz = u.pos.z + (rx * side * 0.8 + rz * 0.6) * 500; gy = u.pos.y;
+    }
+  }
   let wx = gx - u.pos.x, wy = gy - u.pos.y, wz = gz - u.pos.z;
   const wl = Math.hypot(wx, wy, wz) || 1; wx /= wl; wy /= wl; wz /= wl;
   wy = clamp(wy, -0.6, 0.65);

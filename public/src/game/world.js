@@ -5,6 +5,7 @@ import { Unit, TYPES, TEAM } from './units.js';
 import { Projectiles } from './weapons.js';
 import { getModel, wreckMaterial } from '../models/registry.js';
 import { heightAt } from '../world/height.js';
+import { FOOT } from '../world/anchor-shape.js';
 import { lit } from '../world/lit.js';
 import { rng, rand, clamp } from '../util.js';
 
@@ -27,8 +28,11 @@ export class World {
   }
 
   // Height of whatever can be stood on at (x, z): the ground, shallow sea bed, or a ship's deck.
-  surfaceAt(x, z) {
+  // Given y as well, the Anchor counts too: its highest part under that height (its arms overhang
+  // the ground, so what you stand on depends on how high you are).
+  surfaceAt(x, z, y) {
     let h = Math.max(heightAt(x, z), -6);
+    if (y !== undefined && this.anchorSolid) h = Math.max(h, this.anchorSolid.top(x, z, y, FOOT));
     for (const d of this.decks) {
       const dx = x - d.x, dz = z - d.z, lx = dx * d.c - dz * d.s, lz = dx * d.s + dz * d.c;
       if (Math.abs(lx) < d.hw && lz > d.z0 && lz < d.z1) h = Math.max(h, d.y);
@@ -257,7 +261,7 @@ export class World {
 
   // Push a moving machine out of anything solid: buildings on the ground, big ships in the air.
   // Returns the unit it ran into, or null. `p` is moved in place.
-  collide(p, r) {
+  collide(p, r, rAnchor = r) {
     let hitU = null;
     for (const u of this.units) {
       if (!u.alive) continue;
@@ -282,15 +286,9 @@ export class World {
       const dx = p.x - I.x, dz = p.z - I.z, al = clamp(dx * d.s + dz * d.c, -11, 11), ex = dx - d.s * al, ez = dz - d.c * al, rr = 6.5 + r, dd = ex * ex + ez * ez;
       if (dd < rr * rr && dd > 1e-4) { const l = Math.sqrt(dd); p.x = I.x + d.s * al + (ex / l) * rr; p.z = I.z + d.c * al + (ez / l) * rr; hitU = I; }
     }
-    // The Anchor's trunk: thick at the foot, slender above.
-    const A = this.anchor;
-    if (A) {
-      const base = Math.min(heightAt(A.x, A.z), 60) - 25, t = (p.y - base) / (A.h * (A.dead ? 0.62 : 0.8));
-      if (t > 0 && t < 1.03) {
-        const rr = A.h * (0.085 * Math.pow(1 - Math.min(t, 1), 2.2) + 0.058) + r, dx = p.x - A.x, dz = p.z - A.z, dd = dx * dx + dz * dz;
-        if (dd < rr * rr && dd > 1e-4) { const l = Math.sqrt(dd); p.x = A.x + (dx / l) * rr; p.z = A.z + (dz / l) * rr; hitU = A; }
-      }
-    }
+    // The Anchor: trunk, roots and crown. hitNy says how squarely the machine is on top of what it touched.
+    this.hitNy = 0;
+    if (this.anchorSolid && this.anchorSolid.push(p, rAnchor)) { hitU = this.anchor; this.hitNy = this.anchorSolid.ny; }
     return hitU;
   }
 
