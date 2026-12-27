@@ -3,7 +3,7 @@
 A 3D browser game: you fly and walk the Talon, a machine that changes between a walker and a jet, through an
 eight-mission campaign on one alien planet. Armies, aircraft and wildlife fight each other around you.
 
-**Play: <https://stolbovsky.com/stormtalon/>** (also on [itch.io](https://andreyst.itch.io/stormtalon)).
+**Play: <https://stolbovsky.com/stormtalon/>**
 Works on a computer (keyboard and mouse) and on a phone in landscape (touch controls).
 
 ## Layout
@@ -14,10 +14,9 @@ Works on a computer (keyboard and mouse) and on a phone in landscape (touch cont
 
 ## Deploying
 
-- **Website:** every push to `main` publishes `public/` to GitHub Pages (`.github/workflows/pages.yml`).
-- **itch.io:** `tools/deploy-itch.sh` pushes `public/` with butler and bumps `VERSION`.
+Every push to `main` publishes `public/` to GitHub Pages (`.github/workflows/pages.yml`).
 
-Every path in the game is relative, because both hosts serve it from a sub-folder.
+Every path in the game is relative, because the site serves it from a sub-folder.
 
 ## Credits
 
