@@ -11,15 +11,16 @@ export const WEAPONS = {
   // The Talon.
   autocannon: { kind: 'bullet', speed: 780, dmg: 17, life: 1.5, rate: 15, spread: 0.006, width: 0.24, trail: 0.03, sound: 'gun' },
   pulse:      { kind: 'bullet', speed: 900, dmg: 13, life: 1.4, rate: 18, spread: 0.004, width: 0.22, trail: 0.03, sound: 'gun' },
-  hammer:     { kind: 'shell', speed: 330, dmg: 240, splash: 15, life: 5, rate: 0.75, grav: 4, width: 0.6, trail: 0.05, sound: 'cannon', kick: 0.5 },
+  // The walker's mortar. speed 1: it is fired with a velocity worked out for each shot, not a direction.
+  hammer:     { kind: 'shell', speed: 1, dmg: 300, splash: 22, life: 9, rate: 0.7, grav: 28, width: 0.9, trail: 0.05, sound: 'cannon', kick: 0.5 },
   bombs:      { kind: 'bomb', speed: 12, dmg: 260, splash: 24, life: 12, rate: 3.2, grav: 32, width: 0.5, trail: 0.03, sound: 'drop' },
-  seeker:     { kind: 'missile', speed: 240, dmg: 130, splash: 10, life: 7, rate: 2.5, turn: 2.6, sound: 'missile' },
+  seeker:     { kind: 'missile', speed: 240, dmg: 180, splash: 10, life: 7, rate: 2.5, turn: 2.6, sound: 'missile' },
   // Armies.
   tankgun:    { kind: 'shell', speed: 300, dmg: 50, splash: 6, life: 4, rate: 0.36, grav: 3, width: 0.45, trail: 0.05, spread: 0.012, sound: 'cannon' },
   heavygun:   { kind: 'shell', speed: 340, dmg: 95, splash: 9, life: 5, rate: 0.55, burst: 2, pause: 2.6, grav: 3, width: 0.6, trail: 0.05, spread: 0.01, sound: 'cannon' },
   flak:       { kind: 'flak', speed: 520, dmg: 16, splash: 17, life: 3, rate: 5, burst: 4, pause: 1.3, width: 0.3, trail: 0.03, spread: 0.02, aimErr: 0.045, sound: 'flak' },
   mg:         { kind: 'bullet', speed: 560, dmg: 7, life: 1.3, rate: 10, burst: 8, pause: 1.6, spread: 0.014, width: 0.2, trail: 0.035, sound: 'gun2' },
-  rockets:    { kind: 'rocket', speed: 190, dmg: 42, splash: 8, life: 4, rate: 4, burst: 4, pause: 3.2, spread: 0.03, width: 0.35, trail: 0.02, sound: 'rocket' },
+  rockets:    { kind: 'rocket', speed: 190, dmg: 32, splash: 8, life: 4, rate: 4, burst: 4, pause: 3.2, spread: 0.03, aimErrGround: 0.03, width: 0.35, trail: 0.02, sound: 'rocket' },
   sam:        { kind: 'missile', speed: 215, dmg: 75, splash: 9, life: 9, rate: 0.1, turn: 0.6, sound: 'missile' },
   aam:        { kind: 'missile', speed: 230, dmg: 60, splash: 8, life: 6, rate: 0.14, turn: 0.9, sound: 'missile' },
   bomb:       { kind: 'bomb', speed: 0, dmg: 230, splash: 26, life: 14, rate: 2.5, burst: 6, pause: 9, grav: 9.8, width: 0.6, trail: 0.03, sound: 'drop' },

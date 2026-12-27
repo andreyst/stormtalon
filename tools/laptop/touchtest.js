@@ -49,6 +49,9 @@
   out.boostCarried = I.down('ShiftLeft');
   [x, y] = btn('boost'); ev('pointerdown', 9, x, y); await wait(0.1); ev('pointerup', 9, x, y, window); await wait(1.5); out.boost = +P.speed.toFixed(0);
   ev('pointerdown', 9, x, y); await wait(0.1); ev('pointerup', 9, x, y, window); await wait(0.1); out.boostOff = !I.down('ShiftLeft');
+  // 6b. ZOOM steps to 3x, 7x and back out.
+  [x, y] = btn('zoom'); out.zoom = [];
+  for (let i = 0; i < 3; i++) { ev('pointerdown', 30 + i, x, y); ev('pointerup', 30 + i, x, y, window); await wait(0.5); out.zoom.push(P.zoom + ':' + document.querySelector('[data-k="zoom"]').textContent + ':' + Math.round(g.view.camera.fov)); }
   // 7. Pause and resume.
   [x, y] = btn('pause'); ev('pointerdown', 10, x, y); ev('pointerup', 10, x, y, window); await wait(0.3);
   out.pause = { screen: document.getElementById('pause').classList.contains('show'), pad: document.getElementById('touch').classList.contains('show') };

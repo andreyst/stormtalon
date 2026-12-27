@@ -56,7 +56,7 @@ export const MISSIONS = [
       {
         text: 'Stop the landing force before it reaches Port Haven',
         start(g) {
-          g.say(A, 'Talon, Arlen. Press E to unfold and fly, E again to come down on your feet. Guns on the left button, the hammer on the right.');
+          g.say(A, 'Talon, Arlen. Press E to unfold and fly, E again to come down on your feet. Guns on the left button, the mortar on the right.');
           g.say(A, 'Concord armour is on the beach east and west of town. They are walking in on people who are still in their beds.');
           g.at(40, () => { g.spawn('gunship', CONCORD, 380, 1300, 2, { tag: 'landing', goal: 'town', alt: 70 }); g.say(D, 'Gunships off Sparrow, low over the strait. I see them.'); });
         },

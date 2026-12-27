@@ -16,7 +16,7 @@ import { FX } from './game/fx.js';
 import { Audio } from './game/audio.js';
 import { Input } from './game/input.js';
 import { World } from './game/world.js';
-import { Player } from './game/player.js';
+import { Player, ZOOM_X } from './game/player.js';
 import { Mission } from './game/mission.js';
 import { Hazards } from './game/hazards.js';
 import { Hud } from './game/hud.js';
@@ -181,7 +181,7 @@ async function main() {
     input.show(state === 'play' && !P.has('nohud'));
     if (input.touch && player && state === 'play') {
       const jet = player.mode === 'jet';
-      input.label('alt', jet ? 'BOMB' : 'HAMMER', jet ? player.bombs : player.hammer); input.label('msl', 'SEEKER', player.missiles);
+      input.label('alt', jet ? 'BOMB' : 'MORTAR', jet ? player.bombs : player.hammer); input.label('zoom', player.zoom ? ZOOM_X[player.zoom] + '×' : 'ZOOM'); input.label('msl', 'SEEKER', player.missiles);
       input.label('jump', jet ? 'BRAKE' : 'JUMP'); input.label('boost', jet ? 'BOOST' : 'SPRINT'); input.label('morph', jet ? 'WALK' : 'FLY');
     }
     if (state === 'pause' || state === 'lost') return;

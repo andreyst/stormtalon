@@ -5,11 +5,12 @@ const LOOK = 2.6;      // a thumb drag turns the view this much more than the sa
 const STICK = 52;      // how far the thumb stick travels, in CSS pixels
 const PAD = `<div class="stick"><i></i></div>
 <div class="tb fire" data-k="fire"><span>FIRE</span></div>
-<div class="tb alt" data-k="alt"><span>HAMMER</span><b></b></div>
+<div class="tb alt" data-k="alt"><span>MORTAR</span><b></b></div>
 <div class="tb msl" data-k="msl"><span>SEEKER</span><b></b></div>
 <div class="tb jump" data-k="jump"><span>JUMP</span></div>
 <div class="tb boost" data-k="boost"><span>SPRINT</span></div>
 <div class="tb morph" data-k="morph"><span>FLY</span></div>
+<div class="tb zoom" data-k="zoom"><span>ZOOM</span></div>
 <div class="tb pause" data-k="pause"><span>II</span></div>`;
 
 export class Input {
@@ -65,6 +66,7 @@ export class Input {
         else if (boostWas || performance.now() - boostAt > 350) this.keys.delete('ShiftLeft');
       }
       else if (k === 'morph') { if (on) this.pressed.add('KeyE'); }
+      else if (k === 'zoom') { if (on) this.pressed.add('KeyZ'); }
       else if (k === 'pause') { if (on && this.onPause) this.onPause(); }
     };
     const rest = () => { stickId = null; this.stickX = this.stickY = 0; stick.classList.remove('held'); stick.style.left = stick.style.top = ''; knob.style.transform = ''; };

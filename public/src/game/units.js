@@ -17,16 +17,16 @@ export const TYPES = {
   bastion:  { model: 'bastion', hp: 650, radius: 4.6, cy: 3, ai: 'turret', weapon: 'heavygun', range: 720, sensor: 860, hits: 'ground', aimRate: 0.9, score: 220 },
   sam:      { model: 'sam', hp: 220, radius: 3.4, cy: 2, ai: 'turret', weapon: 'sam', range: 1500, sensor: 1700, hits: 'air', aimRate: 1.5, score: 180 },
   strider:  { model: 'strider', hp: 1500, radius: 6.5, cy: 0, speed: 6.5, turn: 0.55, ai: 'ground', legs: 'quad', stand: 7, weapon: 'heavygun', range: 620, sensor: 820, hits: 'ground', aimRate: 0.9, score: 600 },
-  fighter:  { model: ['fighter_ally', 'fighter_enemy'], hp: 130, radius: 5, cy: 0, speed: 118, turn: 1.15, ai: 'fighter', weapon: 'mg', weapon2: 'aam', range: 620, sensor: 2400, hits: 'any', air: true, score: 150 },
-  gunship:  { model: 'gunship', hp: 340, radius: 5.5, cy: 0, speed: 36, ai: 'gunship', weapon: 'rockets', range: 430, sensor: 1200, hits: 'ground', air: true, score: 220 },
-  bomber:   { model: 'bomber', hp: 800, radius: 11, cy: 0, speed: 62, turn: 0.4, ai: 'bomber', weapon: 'bomb', sensor: 9000, hits: 'structure', air: true, score: 400 },
+  fighter:  { model: ['fighter_ally', 'fighter_enemy'], hp: 420, radius: 5, cy: 0, speed: 118, turn: 1.15, ai: 'fighter', weapon: 'mg', weapon2: 'aam', range: 620, sensor: 2400, hits: 'any', air: true, score: 150 },
+  gunship:  { model: 'gunship', hp: 850, radius: 5.5, cy: 0, speed: 36, ai: 'gunship', weapon: 'rockets', range: 430, sensor: 1200, hits: 'ground', air: true, score: 220 },
+  bomber:   { model: 'bomber', hp: 1400, radius: 11, cy: 0, speed: 62, turn: 0.4, ai: 'bomber', weapon: 'bomb', sensor: 9000, hits: 'structure', air: true, score: 400 },
   frigate:  { model: 'frigate', hp: 4200, radius: 58, cy: 0, spheres: [[0, 0, 38, 13], [0, 0, 13, 14], [0, 0, -13, 14], [0, 0, -38, 12], [0, -14, 6, 7]], speed: 9, turn: 0.12, ai: 'frigate', weapon: 'flak', weapon2: 'heavygun', range: 950, sensor: 1400, hits: 'any', air: true, capital: true, score: 1500 },
   airship:  { model: 'airship_ally', hp: 2600, radius: 48, cy: 0, spheres: [[0, 0, 30, 11], [0, 0, 8, 12], [0, 0, -14, 12], [0, 0, -34, 10]], speed: 7, turn: 0.1, ai: 'drift', air: true, capital: true, score: 0 },
   carrier:  { model: 'carrier', hp: 14000, radius: 120, cy: 8, spheres: [[0, 6, 80, 22], [0, 6, 40, 23], [0, 6, 0, 23], [0, 6, -40, 23], [0, 6, -80, 22], [-15, 26, -30, 10]], ai: null, capital: true, structure: true, score: 0 },
   // The Concord's own battle engine: late in the campaign only.
   warden:   { model: 'warden', hp: 2400, radius: 4.6, cy: 0, speed: 15, turn: 1.7, ai: 'ground', legs: 'biped', stand: 5.25, weapon: 'heavygun', weaponAir: 'flak', range: 720, sensor: 1400, hits: 'any', aimRate: 2.2, score: 1500 },
   // Tessera's wildlife.
-  ray:       { model: 'ray', hp: 110, radius: 5, cy: 0, speed: 86, turn: 1.7, ai: 'fighter', weapon: 'spit', range: 320, sensor: 1700, hits: 'any', air: true, flap: 5.5, minAlt: 28, score: 80 },
+  ray:       { model: 'ray', hp: 280, radius: 5, cy: 0, speed: 86, turn: 1.7, ai: 'fighter', weapon: 'spit', range: 320, sensor: 1700, hits: 'any', air: true, flap: 5.5, minAlt: 28, score: 80 },
   matriarch: { model: 'matriarch', hp: 5200, radius: 28, cy: 0, speed: 15, turn: 0.22, ai: 'frigate', weapon: 'spit', weapon2: 'spit', range: 700, sensor: 1800, hits: 'any', air: true, capital: true, flap: 1.3, score: 2500 },
   // The dreadnought and the parts of it that can be shot off.
   dreadnought: { model: 'dreadnought', hp: 1e9, radius: 190, cy: 0, speed: 4.5, turn: 0.03, orbit: 700, ai: 'boss', air: true, capital: true, score: 10000,
@@ -129,8 +129,11 @@ function layOff(u, t, w) {
   const e = u.err || (u.err = { x: 0, y: 0, z: 0, lead: 1, t: 0 });
   if (u.world.time >= e.t) {
     e.t = u.world.time + rand(0.7, 1.3);
-    const k = t.isAir ? (w.aimErr ?? 0.012) * (0.4 + Math.hypot(t.vel.x, t.vel.y, t.vel.z) / 130) : 0;
-    e.x = rand(-1, 1) * k; e.y = rand(-1, 1) * k * 0.7; e.z = rand(-1, 1) * k; e.lead = t.isAir ? rand(0.78, 1.12) : 1;
+    // A machine on the ground is an easy mark standing still and a poor one on the move: the faster it
+    // goes, the wider the shot falls and the worse its lead is judged.
+    const gs = Math.hypot(t.vel.x, t.vel.z);
+    const k = t.isAir ? (w.aimErr ?? 0.012) * (0.4 + Math.hypot(t.vel.x, t.vel.y, t.vel.z) / 130) : (w.aimErrGround ?? 0.02) * (0.8 + Math.min(gs / 10, 2.5));
+    e.x = rand(-1, 1) * k; e.y = rand(-1, 1) * k * 0.7; e.z = rand(-1, 1) * k; e.lead = t.isAir ? rand(0.78, 1.12) : gs > 2 ? rand(0.5, 1.35) : 1;
   }
   return e;
 }
@@ -366,8 +369,9 @@ const AI = {
       if (u.fireT <= 0 && td < def.range && Math.abs(wrapAngle(face - u.yaw)) < 0.12) {
         const w = WEAPONS[def.weapon];
         u.muzzlePos(_v);
-        const lead = td / w.speed;
-        const ax = t.pos.x + t.vel.x * lead - _v.x, ay = t.pos.y + t.cy - _v.y, az = t.pos.z + t.vel.z * lead - _v.z, l = Math.hypot(ax, ay, az) || 1;
+        const e = layOff(u, t, w), lead = td / w.speed * e.lead;
+        let ax = t.pos.x + t.vel.x * lead - _v.x, ay = t.pos.y + t.cy - _v.y, az = t.pos.z + t.vel.z * lead - _v.z, l = Math.hypot(ax, ay, az) || 1;
+        ax += e.x * l; ay += e.y * l; az += e.z * l; l = Math.hypot(ax, ay, az) || 1;
         shoot(u, w, _v, ax / l, ay / l, az / l, t);
       }
     }

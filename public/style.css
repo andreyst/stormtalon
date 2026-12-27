@@ -104,4 +104,5 @@ body.touch .keys td:first-child { width: 132px; white-space: normal; padding-rig
 .tb.jump { right: calc(108px + var(--r)); bottom: calc(94px + var(--b)); }
 .tb.boost { right: calc(186px + var(--r)); bottom: calc(18px + var(--b)); }
 .tb.morph { right: calc(182px + var(--r)); bottom: calc(94px + var(--b)); border-color: rgba(116, 255, 214, 0.75); }
+.tb.zoom { width: 50px; height: 50px; right: calc(34px + var(--r)); bottom: calc(202px + var(--b)); font-size: 11px; border-color: rgba(127, 233, 255, 0.7); }
 .tb.pause { width: 38px; height: 38px; top: 8px; right: calc(176px + var(--r)); font-size: 12px; }

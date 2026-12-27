@@ -10,6 +10,9 @@ import { clamp, damp, wrapAngle, rand, smooth } from '../util.js';
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _f = new THREE.Vector3();
 const JET_POSE = { hx: 1.48, kx: 0.1, fx: 1.25, roll: 0 };
 const STAND = 5.25;
+const ZOOM = [0, 22, 9];                    // field of view, degrees, at each zoom step (0: the normal view)
+export const ZOOM_X = [1, 3, 7];
+const MORTAR = { min: 30, max: 900 };       // the mortar's shortest and longest throw, metres
 const MAX = { hp: 1000, shield: 320, energy: 100, hammer: 24, bombs: 12, missiles: 16 };
 
 export class Player {
@@ -21,6 +24,7 @@ export class Player {
     this.yaw = 0; this.pitch = 0; this.roll = 0;       // attitude of the hull
     this.aimYaw = 0; this.aimPitch = 0;                // where the pilot is looking
     this.mode = 'walk'; this.m = 0;                    // m: 0 walker .. 1 jet
+    this.zoom = 0; this.zk = 0;                        // zoom step, and how far the view has moved into the sight (0..1)
     this.speed = 0; this.throttle = 0.6;
     this.grounded = true; this.isAir = false; this.jumping = false;
     Object.assign(this, MAX);
@@ -28,6 +32,8 @@ export class Player {
     this.hits = [];                                    // recent hits and where they came from, for the cockpit display
     this.gunT = 0; this.gunSide = 1; this.heavyT = 0; this.missT = 0; this.rack = 1;
     this.aim = new THREE.Vector3(); this.aimUnit = null; this.lock = null; this.lockT = 0;
+    this.leadAt = new THREE.Vector3(); this.leadT = 0;
+    this.mortarAt = new THREE.Vector3(); this.mortarT = 2; this.mortarFar = false;
     this.bombAt = new THREE.Vector3(); this.onPad = false; this.kills = 0; this.score = 0;
     this.camPos = new THREE.Vector3(); this.camKick = 0; this.fov = 62;
     this.msg = null;                                   // (text) => void, set by the game for cockpit warnings
@@ -58,6 +64,8 @@ export class Player {
 
   hurt(amount, by) {
     if (!this.alive || this.invulnerable) return;
+    // On its feet the Talon is closed up and braced: its armour turns a good part of every hit.
+    if (this.mode === 'walk' && by) amount *= 0.6;
     this.shieldT = 4.5; this.hurtT = Math.min(1, this.hurtT + amount / 160);
     const s = Math.min(this.shield, amount);
     this.shield -= s; amount -= s;
@@ -104,7 +112,12 @@ export class Player {
   update(dt) {
     if (!this.alive) { this.vel.y -= 20 * dt; this.pos.addScaledVector(this.vel, dt); const g = this.surface(this.pos.x, this.pos.z) + 2; if (this.pos.y < g) { this.pos.y = g; this.vel.set(0, 0, 0); } this.roll += dt * 0.6; this.sync(); this.updateCamera(dt); return; }
     const I = this.input, w = this.world;
-    const sens = 0.0021 * I.sens;
+    // Zoom: Z or C steps through 1x, 3x and 7x; the mouse wheel steps in and out.
+    if (I.hit('KeyZ') || I.hit('KeyC')) this.zoom = (this.zoom + 1) % ZOOM.length;
+    if (I.wheel) this.zoom = clamp(this.zoom - Math.sign(I.wheel), 0, ZOOM.length - 1);
+    // The view turns more slowly the further in it is zoomed, so the aim stays steady.
+    const fine = Math.tan(this.view.camera.fov * Math.PI / 360) / Math.tan(31 * Math.PI / 180);
+    const sens = 0.0021 * I.sens * Math.min(1, fine);
     this.aimYaw = wrapAngle(this.aimYaw - I.dx * sens);
     this.aimPitch = clamp(this.aimPitch - I.dy * sens * (I.invert ? -1 : 1), this.mode === 'jet' ? -1.3 : -0.75, this.mode === 'jet' ? 1.3 : 1.05);
     if (I.hit('KeyE') || I.hit('Tab')) this.toggle();
@@ -226,8 +239,9 @@ export class Player {
     const boost = I.down('ShiftLeft') && this.energy > 1, brake = I.down('Space');
     if (I.touch) {
       // On a phone the left thumb flies it: the stick turns and pitches the nose.
-      this.aimYaw = wrapAngle(this.aimYaw - I.stickX * 0.9 * dt);
-      this.aimPitch = clamp(this.aimPitch - I.stickY * (I.invert ? -1 : 1) * 1.5 * dt, -1.3, 1.3);
+      const fine = this.zoom ? 0.45 : 1;
+      this.aimYaw = wrapAngle(this.aimYaw - I.stickX * 0.9 * fine * dt);
+      this.aimPitch = clamp(this.aimPitch - I.stickY * (I.invert ? -1 : 1) * 1.5 * fine * dt, -1.3, 1.3);
     } else this.throttle = clamp(this.throttle + I.axis('KeyS', 'KeyW', 'ArrowDown', 'ArrowUp') * 0.7 * dt, 0, 1);
     const want = brake ? 52 : boost ? 225 : 78 + this.throttle * 82;
     let sp = v.length() || 1;
@@ -304,7 +318,10 @@ export class Player {
     const cam = this.view.camera, fx = this.world.fx, m = smooth(this.m);
     const cp = Math.cos(this.aimPitch), sy = Math.sin(this.aimYaw), cy = Math.cos(this.aimYaw);
     _f.set(sy * cp, Math.sin(this.aimPitch), cy * cp);
-    const back = 21 + m * 5 + (this.boosting ? 4 : 0), up = 5.6 - m * 1.4, right = 3.8 * (1 - m);
+    // Zoomed, the view moves from behind the machine to its gun sight, just ahead of the nose.
+    if (!this.alive) this.zoom = 0;
+    const z = this.zk = damp(this.zk, this.zoom ? 1 : 0, 12, dt);
+    const back = (21 + m * 5 + (this.boosting ? 4 : 0)) * (1 - z) - (6.5 + m * 3) * z, up = (5.6 - m * 1.4) * (1 - z) + 1.2 * z, right = 3.8 * (1 - m) * (1 - z);
     _a.copy(this.pos).addScaledVector(_f, -back);
     _a.y += up; _a.x += -cy * right; _a.z += sy * right;
     const floor = Math.max(this.surface(_a.x, _a.z), 0) + 1.6;
@@ -314,13 +331,13 @@ export class Player {
     cam.position.copy(this.camPos);
     const sh = fx.shake + this.camKick;
     this.camKick = Math.max(0, this.camKick - dt * 0.8);
-    if (sh > 0.001) { cam.position.x += rand(-1, 1) * sh * 0.5; cam.position.y += rand(-1, 1) * sh * 0.5; cam.position.z += rand(-1, 1) * sh * 0.5; }
+    if (sh > 0.001 && !this.zoom) { cam.position.x += rand(-1, 1) * sh * 0.5; cam.position.y += rand(-1, 1) * sh * 0.5; cam.position.z += rand(-1, 1) * sh * 0.5; }
     if (this.alive) { _b.copy(cam.position).addScaledVector(_f, 600); } else _b.copy(this.pos);
     cam.up.set(0, 1, 0);
     cam.lookAt(_b);
     if (m > 0.01) cam.rotateZ(-this.roll * 0.22 * m);
-    const fov = 62 + m * 6 + clamp((this.speed - 120) / 100, 0, 1) * 14 * m + (this.sprinting && this.mode === 'walk' ? 7 : 0);
-    this.fov = damp(this.fov, fov, 4, dt);
+    const fov = this.zoom ? ZOOM[this.zoom] : 62 + m * 6 + clamp((this.speed - 120) / 100, 0, 1) * 14 * m + (this.sprinting && this.mode === 'walk' ? 7 : 0);
+    this.fov = damp(this.fov, fov, this.zoom || z > 0.05 ? 11 : 4, dt);
     if (Math.abs(cam.fov - this.fov) > 0.05) { cam.fov = this.fov; cam.updateProjectionMatrix(); }
     this.view.grade.uBoost.value = damp(this.view.grade.uBoost.value, this.boosting && this.mode === 'jet' ? 1 : 0, 4, dt);
     this.view.grade.uHurt.value = Math.max(this.hurtT * 0.5, this.hp < 250 ? 0.35 + Math.sin(this.world.time * 6) * 0.15 : 0);
@@ -341,23 +358,50 @@ export class Player {
     if (h) { t = Math.hypot(h.x - _a.x, h.y - _a.y, h.z - _a.z); this.aimUnit = h.unit; }
     this.aim.copy(_a).addScaledVector(_f, t);
     this.aimDist = t;
-    // Missile lock: the hostile nearest the crosshair, within a cone.
+    // The mortar drops its bomb on the ground under the crosshair, or on a ground target there, out to its
+    // longest reach; aimed at the sky or beyond that, it falls at full reach along the same line.
+    const M = this.mortarAt;
+    if (h && !h.unit.isAir) M.set(h.x, h.y, h.z); else if (g) M.set(g.x, g.y, g.z); else M.set(this.pos.x + Math.sin(this.aimYaw) * 1e4, 0, this.pos.z + Math.cos(this.aimYaw) * 1e4);
+    let mx = M.x - this.pos.x, mz = M.z - this.pos.z; const md = Math.hypot(mx, mz) || 1, mr = clamp(md, MORTAR.min, MORTAR.max);
+    this.mortarFar = md > MORTAR.max; this.mortarSky = !g && !(h && !h.unit.isAir);      // aimed at the sky: the sight is not drawn
+    if (mr !== md) { M.x = this.pos.x + mx / md * mr; M.z = this.pos.z + mz / md * mr; M.y = Math.max(heightAt(M.x, M.z), 0); }
+    this.mortarT = clamp(1.1 + mr / 150, 1.3, 6.5);
+    // Missile lock: the hostile nearest the crosshair, within a cone. Aiming ahead of a moving target
+    // (at its lead circle) counts as aiming at it, so the lock holds while you lead it.
     let best = null, bestS = 0.055;
     for (const u of w.units) {
       if (!u.alive || u.team === this.team || u.def.structure) continue;
       _c.set(u.pos.x - cam.position.x, u.pos.y + u.cy - cam.position.y, u.pos.z - cam.position.z);
       const d = _c.length(); if (d > 1900 || d < 30) continue;
-      const off = Math.acos(clamp(_c.dot(_f) / d, -1, 1));
+      let off = Math.acos(clamp(_c.dot(_f) / d, -1, 1));
+      if (off < 0.45 && this.leadPoint(u, _c)) { _c.sub(cam.position); off = Math.min(off, Math.acos(clamp(_c.dot(_f) / _c.length(), -1, 1))); }
       const s = off + (u === this.lock ? -0.02 : 0);
       if (s < bestS) { bestS = s; best = u; }
     }
     if (best !== this.lock) { this.lock = best; this.lockT = 0; }
-    // Thumbs are less exact than a mouse: with a target held near the crosshair, the guns converge on it.
-    if (this.input.touch && best && !this.aimUnit) {
-      const d = Math.hypot(best.pos.x - this.pos.x, best.pos.y + best.cy - this.pos.y, best.pos.z - this.pos.z), tt = d / 800;
-      this.aim.set(best.pos.x, best.pos.y + best.cy, best.pos.z); if (best.vel) this.aim.addScaledVector(best.vel, tt);
-      this.aimDist = d; this.aimUnit = best;
+    // The lead circle: where to put the crosshair so that shots fired now meet the locked target.
+    this.leadT = best ? this.leadPoint(best, this.leadAt) : 0;
+    // The guns never aim themselves. With nothing under the crosshair they converge at the lead's range.
+    if (this.leadT && !this.aimUnit) {
+      const r = Math.min(t, this.leadAt.distanceTo(_a));
+      this.aim.copy(_a).addScaledVector(_f, r); this.aimDist = r;
     }
+  }
+
+  // Where a shot fired now from the guns would meet unit `u`, if `u` holds its course: written to `out`.
+  // Returns the shot's flight time, or 0 when the target is out of the guns' reach.
+  leadPoint(u, out) {
+    const jet = this.mode === 'jet', gun = jet ? WEAPONS.pulse : WEAPONS.autocannon;
+    // Shots from the walker carry its own movement with them; shots from the jet do not.
+    const vx = u.vel.x - (jet ? 0 : this.vel.x), vy = u.vel.y - (jet ? 0 : this.vel.y), vz = u.vel.z - (jet ? 0 : this.vel.z);
+    const px = u.pos.x - this.pos.x, py = u.pos.y + u.cy - this.pos.y, pz = u.pos.z - this.pos.z;
+    const a = vx * vx + vy * vy + vz * vz - gun.speed * gun.speed, b = 2 * (px * vx + py * vy + pz * vz), c = px * px + py * py + pz * pz;
+    const disc = b * b - 4 * a * c;
+    if (disc < 0 || a >= 0) return 0;
+    const t = (-b - Math.sqrt(disc)) / (2 * a);
+    if (!(t > 0) || t > gun.life) return 0;
+    out.set(u.pos.x + vx * t, u.pos.y + u.cy + vy * t, u.pos.z + vz * t);
+    return t;
   }
 
   weapons(dt) {
@@ -381,10 +425,12 @@ export class Player {
     if (I.mouse(2) && this.heavyT <= 0) {
       if (!jet && this.hammer > 0) {
         this.hammer--; this.heavyT = 1 / WEAPONS.hammer.rate;
-        mk.mC.getWorldPosition(_a); this.dirTo(_a, this.aim, _b);
-        // Loft the shell a little so it reaches where the crosshair is.
-        const tt = Math.min(this.aimDist, 1600) / WEAPONS.hammer.speed; _b.y += 0.5 * WEAPONS.hammer.grav * tt / WEAPONS.hammer.speed; _b.normalize();
+        mk.mC.getWorldPosition(_a);
+        // Lob it: the launch velocity that carries the bomb over a high arc onto the marked spot.
+        const T = this.mortarT, M = this.mortarAt;
+        _b.set((M.x - _a.x) / T, (M.y - _a.y) / T + 0.5 * WEAPONS.hammer.grav * T, (M.z - _a.z) / T);
         w.shots.fire(WEAPONS.hammer, this.team, this, _a.x, _a.y, _a.z, _b.x, _b.y, _b.z);
+        _b.normalize();
         fx.muzzle(_a.x, _a.y, _a.z, _b.x, _b.y, _b.z, 2.4); fx.flashLight(_a.x, _a.y, _a.z, 500, 40);
         w.audio.shot('cannon', _a.x, _a.y, _a.z, true);
         this.camKick += 0.35; this.vel.x -= _b.x * 5; this.vel.z -= _b.z * 5;
@@ -392,7 +438,7 @@ export class Player {
         this.bombs--; this.heavyT = 1 / WEAPONS.bombs.rate;
         w.shots.fire(WEAPONS.bombs, this.team, this, this.pos.x, this.pos.y - 1.6, this.pos.z, 0, -1, 0, null, this.vel);
         w.audio.shot('drop', this.pos.x, this.pos.y, this.pos.z, true);
-      } else if (I.hit('Mouse2')) { w.audio.ui('deny'); this.msg && this.msg(jet ? 'BOMBS EMPTY: REARM ON A PAD' : 'HAMMER EMPTY: REARM ON A PAD'); }
+      } else if (I.hit('Mouse2')) { w.audio.ui('deny'); this.msg && this.msg(jet ? 'BOMBS EMPTY: REARM ON A PAD' : 'MORTAR EMPTY: REARM ON A PAD'); }
     }
     // Seeker missiles.
     if ((I.hit('KeyF') || I.hit('Mouse1') || (I.down('KeyF') && this.missT <= 0)) && this.missT <= 0) {
