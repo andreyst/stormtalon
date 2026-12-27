@@ -261,6 +261,9 @@ export class FX {
   // size: about the blast radius in metres. kind: 'ground' | 'air' | 'water'.
   explode(x, y, z, size, kind = 'ground') {
     const k = this.k, F = this.fire, S = this.smoke;
+    // A burst right in front of the camera would white out the whole view: draw the close ones smaller.
+    const dc = Math.hypot(x - this.cam.x, y - this.cam.y, z - this.cam.z);
+    if (dc < size * 8) size *= Math.max(0.3, dc / (size * 8));
     F.add({ x, y, z, life: 0.16, s0: size * 3, s1: size * 7, r: 4, g: 3, b: 1.9, a: 1, tex: 0 });
     F.add({ x, y, z, life: 0.5, s0: size * 0.8, s1: size * 7, r: 1.6, g: 1.2, b: 0.8, a: 0.55, tex: 3 });
     const nf = Math.ceil((5 + size * 0.9) * k);

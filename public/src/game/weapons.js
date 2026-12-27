@@ -17,11 +17,11 @@ export const WEAPONS = {
   // Armies.
   tankgun:    { kind: 'shell', speed: 300, dmg: 50, splash: 6, life: 4, rate: 0.36, grav: 3, width: 0.45, trail: 0.05, spread: 0.012, sound: 'cannon' },
   heavygun:   { kind: 'shell', speed: 340, dmg: 95, splash: 9, life: 5, rate: 0.55, burst: 2, pause: 2.6, grav: 3, width: 0.6, trail: 0.05, spread: 0.01, sound: 'cannon' },
-  flak:       { kind: 'flak', speed: 520, dmg: 16, splash: 17, life: 3, rate: 5, burst: 4, pause: 1.3, width: 0.3, trail: 0.03, spread: 0.02, sound: 'flak' },
+  flak:       { kind: 'flak', speed: 520, dmg: 16, splash: 17, life: 3, rate: 5, burst: 4, pause: 1.3, width: 0.3, trail: 0.03, spread: 0.02, aimErr: 0.045, sound: 'flak' },
   mg:         { kind: 'bullet', speed: 560, dmg: 7, life: 1.3, rate: 10, burst: 8, pause: 1.6, spread: 0.014, width: 0.2, trail: 0.035, sound: 'gun2' },
   rockets:    { kind: 'rocket', speed: 190, dmg: 42, splash: 8, life: 4, rate: 4, burst: 4, pause: 3.2, spread: 0.03, width: 0.35, trail: 0.02, sound: 'rocket' },
-  sam:        { kind: 'missile', speed: 215, dmg: 85, splash: 9, life: 9, rate: 0.28, turn: 1.45, sound: 'missile' },
-  aam:        { kind: 'missile', speed: 230, dmg: 60, splash: 8, life: 6, rate: 0.14, turn: 1.7, sound: 'missile' },
+  sam:        { kind: 'missile', speed: 215, dmg: 75, splash: 9, life: 9, rate: 0.1, turn: 0.6, sound: 'missile' },
+  aam:        { kind: 'missile', speed: 230, dmg: 60, splash: 8, life: 6, rate: 0.14, turn: 0.9, sound: 'missile' },
   bomb:       { kind: 'bomb', speed: 0, dmg: 230, splash: 26, life: 14, rate: 2.5, burst: 6, pause: 9, grav: 9.8, width: 0.6, trail: 0.03, sound: 'drop' },
   spit:       { kind: 'shell', speed: 150, dmg: 55, splash: 7, life: 5, rate: 0.5, grav: 2, width: 0.9, trail: 0.06, spread: 0.02, sound: 'spit' },
 };
@@ -39,6 +39,7 @@ export class Projectiles {
   // Fire weapon `w` from (x, y, z) along the unit vector d. `target` matters for flak and missiles.
   fire(w, team, owner, x, y, z, dx, dy, dz, target = null, inherit = null) {
     const fx = this.world.fx;
+    if (target && target.isPlayer && owner) owner.firedAt = this.world.time;      // for the cockpit's threat display
     if (w.spread) {
       dx += rand(-1, 1) * w.spread; dy += rand(-1, 1) * w.spread; dz += rand(-1, 1) * w.spread;
       const l = Math.hypot(dx, dy, dz); dx /= l; dy /= l; dz /= l;
@@ -61,7 +62,8 @@ export class Projectiles {
   impact(i, x, y, z, unit, surface) {
     const w = this.w[i], world = this.world, fx = world.fx, team = this.team[i], owner = this.owner[i];
     if (w.splash) {
-      fx.explode(x, y, z, w.splash * 0.5, surface === 'water' ? 'water' : unit || surface === 'air' ? 'air' : 'ground');
+      // A hit on the Talon is drawn small, so the pilot can still see who fired it.
+      fx.explode(x, y, z, unit && unit.isPlayer ? Math.min(w.splash * 0.2, 2.5) : w.splash * 0.5, surface === 'water' ? 'water' : unit || surface === 'air' ? 'air' : 'ground');
       world.blast(x, y, z, w.splash, w.dmg, team, owner, unit);
       world.audio.boom(x, y, z, w.splash * 0.5);
     } else if (unit) {
@@ -85,7 +87,7 @@ export class Projectiles {
       life[i] -= dt;
       let dead = life[i] <= 0;
       if (!dead) {
-        const hit = world.sweep(ax, ay, az, bx, by, bz, team[i], w.kind === 'flak' ? 9 : 0);
+        const hit = world.sweep(ax, ay, az, bx, by, bz, team[i], w.kind === 'flak' ? 7 : 0);
         if (hit) { this.impact(i, hit.x, hit.y, hit.z, hit.unit, null); dead = true; }
         else {
           const g = heightAt(bx, bz);
@@ -125,8 +127,8 @@ export class Projectiles {
         const k = ang > 1e-4 ? Math.min(1, (w.turn * dt) / ang) : 1;
         dx += (wx - dx) * k; dy += (wy - dy) * k; dz += (wz - dz) * k;
         const l = Math.hypot(dx, dy, dz) || 1; dx /= l; dy /= l; dz /= l;
-        // Lost it: flew past.
-        if (ang > 1.9 && d < 120) m.target = null;
+        // Lost it: flew past. One hunting the Talon is shaken off sooner, by turning hard across it.
+        if (t.isPlayer ? ang > 0.8 && d < 300 : ang > 1.9 && d < 120) m.target = null;
       }
       sp = Math.min(w.speed, sp + w.speed * 1.1 * dt);
       m.vx = dx * sp; m.vy = dy * sp; m.vz = dz * sp;
@@ -140,7 +142,7 @@ export class Projectiles {
         if (m.y < g) { boom = true; m.y = g + 0.5; surface = 'ground'; } else if (m.y < 0) { boom = true; m.y = 0.2; surface = 'water'; }
       }
       if (boom) {
-        fx.explode(m.x, m.y, m.z, w.splash * 0.55, unit ? 'air' : surface);
+        fx.explode(m.x, m.y, m.z, unit && unit.isPlayer ? 2.2 : w.splash * 0.55, unit ? 'air' : surface);
         world.blast(m.x, m.y, m.z, w.splash, w.dmg, m.team, m.owner, unit);
         world.audio.boom(m.x, m.y, m.z, w.splash * 0.5);
         this.missiles.splice(i, 1);
@@ -159,4 +161,5 @@ export class Projectiles {
 
   // Is a missile homing on this unit? (For the cockpit warning.)
   threat(unit) { for (const m of this.missiles) if (m.target === unit) return true; return false; }
+  homing(unit) { let n = 0; for (const m of this.missiles) if (m.target === unit) n++; return n; }
 }

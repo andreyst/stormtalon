@@ -5,6 +5,7 @@ import { clamp } from '../util.js';
 import { CAST } from './campaign.js';
 
 const COL = ['#62d0ff', '#ff5b47', '#c79bff', '#74ffd6'];
+const AMBER = '#ffd98a';      // objective markers: pale, so they do not shout over the battlefield
 const NAMES = {
   tank: 'Tank', flak: 'Flak gun', bastion: 'Bastion gun', sam: 'Missile battery', strider: 'Strider', fighter: 'Fighter', gunship: 'Gunship', bomber: 'Bomber',
   frigate: 'Frigate', airship: 'Airship', carrier: 'Carrier', hq: 'Headquarters', generator: 'Generator', radar: 'Radar', factory: 'Factory', hangar: 'Hangar',
@@ -23,6 +24,7 @@ export class Hud {
     this.feed = []; this.warn = ''; this.warnT = 0;
     this.t = 0; this.hitT = 0;
     this.touch = TOUCH; this.inL = this.inR = this.inB = 0;
+    this.marked = new Set();
     this.resize();
     addEventListener('resize', () => this.resize());
   }
@@ -58,6 +60,15 @@ export class Hud {
     g.fillStyle = color; g.fillText(str, x, y);
   }
 
+  // A small downward caret with its tip at (x, y): hollow for a target, filled for a gun that is firing at you.
+  caret(x, y, col, fill) {
+    const g = this.g, a = 5.5 * this.s;
+    g.beginPath(); g.moveTo(x - a, y - a * 1.5); g.lineTo(x + a, y - a * 1.5); g.lineTo(x, y); g.closePath();
+    g.lineJoin = 'round'; g.strokeStyle = 'rgba(0,0,0,0.4)'; g.lineWidth = 3.5; g.stroke();
+    if (fill) { g.fillStyle = col; g.fill(); }
+    g.strokeStyle = col; g.lineWidth = 1.5; g.stroke();
+  }
+
   bar(x, y, w, h, frac, color, label) {
     const g = this.g;
     g.fillStyle = 'rgba(6,14,22,0.55)'; g.fillRect(x, y, w, h);
@@ -74,25 +85,51 @@ export class Hud {
     const p = { x: 0, y: 0, behind: false };
     const jet = player.mode === 'jet';
 
-    // Objective markers.
+    // Objective markers: a small caret over each target. Only the one nearest the crosshair is named,
+    // and a group that is entirely out of view gets a single arrow at the edge of the screen.
+    const time = world.time, top = (u) => u.pos.y + u.cy + (u.def.capital ? Math.min(u.radius * 0.6, 30) : u.radius * 0.9);
+    const hot = (u) => time - (u.firedAt ?? -9) < 2.5 || time - (u.hitAt ?? -9) < 4;      // shooting at the Talon right now
+    const RED = '#ff3b2b', inView = (q) => !q.behind && q.x > 8 && q.x < w - 8 && q.y > 8 && q.y < h - 8;
+    const groups = new Map(); let focus = null, focusD = 1e9;
+    this.marked.clear();
     for (const m of mission.marks) {
-      const ok = this.project(cam, m.x, m.y, m.z, p);
-      const d = Math.hypot(m.x - player.pos.x, m.y - player.pos.y, m.z - player.pos.z);
-      const col = m.label === 'PROTECT' || m.label === 'CARRIER' ? COL[0] : '#ffd34d';
-      let x = p.x, y = p.y;
-      const off = !ok || x < 40 || x > w - 40 || y < 40 || y > h - 40;
-      if (off) {
-        // Clamp to the edge of the screen and point the way.
-        let dx = x - cx, dy = y - cy; if (!ok) { dx = -dx; dy = -dy; }
-        const k = Math.min((cx - 46) / Math.abs(dx || 1), (cy - 46) / Math.abs(dy || 1));
-        x = cx + dx * k; y = cy + dy * k;
-        const a = Math.atan2(dy, dx);
-        g.save(); g.translate(x, y); g.rotate(a); g.fillStyle = col; g.beginPath(); g.moveTo(12, 0); g.lineTo(-7, -8); g.lineTo(-7, 8); g.closePath(); g.fill(); g.restore();
-      } else {
-        g.strokeStyle = col; g.lineWidth = 2; g.beginPath(); g.moveTo(x, y - 11); g.lineTo(x + 9, y); g.lineTo(x, y + 11); g.lineTo(x - 9, y); g.closePath(); g.stroke();
-        this.text(m.label, x, y - 17, 12, col, 'center');
-        this.text(d > 1000 ? (d / 1000).toFixed(1) + ' km' : Math.round(d) + ' m', x, y + 26, 12, col, 'center');
-      }
+      const u = m.unit;
+      if (u && !u.alive) continue;
+      // Units move between the mission's updates: follow the unit itself.
+      const mx = u ? u.pos.x : m.x, my = u ? top(u) : m.y, mz = u ? u.pos.z : m.z;
+      this.project(cam, mx, my, mz, p);
+      const d = Math.hypot(mx - player.pos.x, my - player.pos.y, mz - player.pos.z);
+      const friend = m.label === 'PROTECT' || m.label === 'CARRIER';
+      let grp = groups.get(m.label); if (!grp) groups.set(m.label, grp = { on: false, d: 1e9, x: 0, y: 0, behind: false, friend });
+      if (inView(p)) {
+        grp.on = true;
+        if (u) this.marked.add(u);
+        const threat = u && !friend && hot(u);
+        g.globalAlpha = threat ? 1 : clamp(1.15 - d / 2600, 0.5, 0.95);
+        this.caret(p.x, p.y - 5 * s, threat ? RED : friend ? COL[0] : AMBER, threat);
+        const cd = Math.hypot(p.x - cx, p.y - cy);
+        if (cd < focusD) { focusD = cd; focus = { u, x: p.x, y: p.y, d, label: m.label, col: threat ? RED : friend ? COL[0] : AMBER }; }
+      } else if (d < grp.d) { grp.d = d; grp.x = p.x; grp.y = p.y; grp.behind = p.behind; }
+    }
+    g.globalAlpha = 1;
+    // No name beside the missile lock's own bracket, which sits near the crosshair.
+    if (focus && !(player.lock && Math.hypot(focus.x - cx, focus.y - cy) < 80 * s)) this.text(`${focus.label}  ${focus.d > 1000 ? (focus.d / 1000).toFixed(1) + ' km' : Math.round(focus.d) + ' m'}`, focus.x, focus.y - 20 * s, 12, focus.col, 'center');
+    for (const [label, grp] of groups) {
+      if (grp.on || grp.d > 1e8) continue;
+      let dx = grp.x - cx, dy = grp.y - cy; if (grp.behind) { dx = -dx; dy = -dy; }
+      const k = Math.min((cx - 46 - Math.max(this.inL, this.inR)) / Math.abs(dx || 1), (cy - 46) / Math.abs(dy || 1));
+      const x = cx + dx * k, y = cy + dy * k, a = Math.atan2(dy, dx), col = grp.friend ? COL[0] : AMBER;
+      g.save(); g.translate(x, y); g.rotate(a);
+      for (const [lw, c] of [[4.5, 'rgba(0,0,0,0.35)'], [2, col]]) { g.strokeStyle = c; g.lineWidth = lw; g.lineJoin = 'round'; g.beginPath(); g.moveTo(-5, -8); g.lineTo(6, 0); g.lineTo(-5, 8); g.stroke(); }
+      g.restore();
+      this.text(`${label}  ${grp.d > 1000 ? (grp.d / 1000).toFixed(1) + ' km' : Math.round(grp.d) + ' m'}`, x - Math.cos(a) * 16, y - Math.sin(a) * 16 + (Math.abs(Math.sin(a)) > 0.7 ? (Math.sin(a) > 0 ? -8 : 16) * s : 4), 12, col, Math.cos(a) > 0.5 ? 'right' : Math.cos(a) < -0.5 ? 'left' : 'center');
+    }
+
+    // Who is shooting at the Talon: a red caret over every gun that has just fired at it or hit it.
+    for (const u of world.units) {
+      if (!u.alive || this.marked.has(u) || !hot(u) || world.friendly(u.team, player.team)) continue;
+      this.project(cam, u.pos.x, top(u), u.pos.z, p);
+      if (inView(p)) this.caret(p.x, p.y - 5 * s, RED, true);
     }
 
     // Lock bracket.
@@ -100,8 +137,8 @@ export class Hud {
     if (lock && lock.alive && this.project(cam, lock.pos.x, lock.pos.y + lock.cy, lock.pos.z, p)) {
       const d = Math.hypot(lock.pos.x - cam.position.x, lock.pos.y - cam.position.y, lock.pos.z - cam.position.z);
       const r = clamp((lock.radius * 1.3 / d) * h * 0.9, 14, 120), on = player.lockT > 0.35;
-      g.strokeStyle = on ? '#ff4433' : 'rgba(255,255,255,0.8)'; g.lineWidth = 2;
-      const q = r * 0.4;
+      g.strokeStyle = on ? '#ff4433' : 'rgba(255,255,255,0.8)'; g.lineWidth = 1.5;
+      const q = r * 0.3;
       g.beginPath();
       for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { g.moveTo(p.x + sx * r, p.y + sy * (r - q)); g.lineTo(p.x + sx * r, p.y + sy * r); g.lineTo(p.x + sx * (r - q), p.y + sy * r); }
       g.stroke();
@@ -110,8 +147,8 @@ export class Hud {
     }
 
     // Crosshair.
-    const hot = player.aimUnit && player.aimUnit.team !== player.team;
-    g.strokeStyle = hot ? '#ff4433' : 'rgba(255,255,255,0.9)'; g.lineWidth = 2;
+    const onFoe = player.aimUnit && player.aimUnit.team !== player.team;
+    g.strokeStyle = onFoe ? '#ff4433' : 'rgba(255,255,255,0.9)'; g.lineWidth = 2;
     const gap = 7 + (this.hitT > 0 ? 3 : 0), len = 9;
     g.beginPath();
     g.moveTo(cx - gap - len, cy); g.lineTo(cx - gap, cy); g.moveTo(cx + gap, cy); g.lineTo(cx + gap + len, cy);
@@ -121,8 +158,10 @@ export class Hud {
     this.hitT -= dt;
     const tgt = player.aimUnit || (lock && lock.alive ? lock : null);
     if (tgt && tgt.alive) {
-      this.text(NAMES[tgt.type] || tgt.type, cx, 70 * s, 18, COL[tgt.team], 'center', 700);
-      if (!tgt.invulnerable) this.bar(cx - 90 * s, 78 * s, 180 * s, 9, tgt.hp / tgt.maxHp, COL[tgt.team]);
+      // On a phone the objective text runs across the top, so the target's name sits a little lower.
+      const ty = (this.touch ? 108 : 70) * s, tw = (this.touch ? 60 : 90) * s;
+      this.text(NAMES[tgt.type] || tgt.type, cx, ty, this.touch ? 15 : 18, COL[tgt.team], 'center', 700);
+      if (!tgt.invulnerable) this.bar(cx - tw, ty + 8 * s, tw * 2, this.touch ? 7 : 9, tgt.hp / tgt.maxHp, COL[tgt.team]);
       this.text(Math.round(player.aimDist) + ' m', cx + 20, cy + 30, 12, 'rgba(255,255,255,0.7)');
     }
     // Where bombs would fall.
@@ -203,9 +242,37 @@ export class Hud {
       this.bannerT -= dt;
       g.globalAlpha = clamp(Math.min(this.bannerT, 5 - this.bannerT) * 2, 0, 1);
       this.text('NEW OBJECTIVE', cx, h * 0.25 - 30 * s, 14, '#ffd34d', 'center', 700);
-      this.text(this.bannerText, cx, h * 0.25, 30, '#fff', 'center', 700);
+      this.text(this.bannerText, cx, h * 0.25, touch ? 22 : 30, '#fff', 'center', 700);
       g.globalAlpha = 1;
     }
+    this.threats(player, world, cam, p);
+  }
+
+  threats(player, world, cam, p) {
+    const g = this.g, w = this.w, h = this.h, s = this.s, cx = w / 2, cy = h / 2, RED = '#ff3b2b';
+    const inView = (q) => !q.behind && q.x > 8 && q.x < w - 8 && q.y > 8 && q.y < h - 8;
+    // Where the fire is coming from: an arc on a ring round the crosshair points toward each gun that has
+    // hit the Talon; a missile homing on it shows as a blinking arrowhead on the same ring.
+    const ring = Math.min(w, h) * 0.3;
+    // Bearing of a world point on the ring: straight ahead is the top, behind is the bottom.
+    const bearing = (x, z) => { const rel = Math.atan2(x - player.pos.x, z - player.pos.z) - player.aimYaw; return Math.atan2(-Math.cos(rel), -Math.sin(rel)); };
+    for (const hd of player.hits) {
+      const a = bearing(hd.x, hd.z), k = clamp(hd.t / 1.2, 0, 1);
+      g.globalAlpha = 0.25 + 0.75 * k; g.strokeStyle = RED; g.lineWidth = (3 + 4 * k) * s; g.lineCap = 'round';
+      g.beginPath(); g.arc(cx, cy, ring, a - 0.2, a + 0.2); g.stroke();
+    }
+    g.lineCap = 'butt';
+    for (const m of world.shots.missiles) {
+      if (m.target !== player) continue;
+      const a = bearing(m.x, m.z), d = Math.hypot(m.x - player.pos.x, m.y - player.pos.y, m.z - player.pos.z);
+      g.globalAlpha = 0.55 + 0.45 * Math.sin(this.t * (d < 350 ? 26 : 12));
+      g.save(); g.translate(cx + Math.cos(a) * (ring + 13 * s), cy + Math.sin(a) * (ring + 13 * s)); g.rotate(a + Math.PI);
+      g.fillStyle = '#ffb02e'; g.beginPath(); g.moveTo(11 * s, 0); g.lineTo(-6 * s, -8 * s); g.lineTo(-6 * s, 8 * s); g.closePath(); g.fill();
+      g.restore();
+      // And a ring on the missile itself when it is in view.
+      if (this.project(cam, m.x, m.y, m.z, p) && inView(p)) { g.strokeStyle = '#ffb02e'; g.lineWidth = 1.5; g.beginPath(); g.arc(p.x, p.y, 8 * s, 0, 6.283); g.stroke(); }
+    }
+    g.globalAlpha = 1;
   }
 
   wrap(text, width, size) {
@@ -231,7 +298,7 @@ export class Hud {
       const d = Math.hypot(px, py), k = d > range ? range / d : 1;
       px = cx + (px * k / range) * R; py = cy + (py * k / range) * R;
       g.fillStyle = col;
-      if (ring) { g.strokeStyle = col; g.lineWidth = 1.5; g.beginPath(); g.arc(px, py, size, 0, 6.283); g.stroke(); }
+      if (ring) { g.strokeStyle = col; g.lineWidth = 1; g.beginPath(); g.arc(px, py, size, 0, 6.283); g.stroke(); }
       else if (square) g.fillRect(px - size, py - size, size * 2, size * 2);
       else { g.beginPath(); g.arc(px, py, size, 0, 6.283); g.fill(); }
     };
@@ -240,9 +307,14 @@ export class Hud {
       const d = Math.hypot(u.pos.x - player.pos.x, u.pos.z - player.pos.z);
       if (d > range * 1.02 && !u.def.capital) continue;
       const col = world.friendly(u.team, player.team) ? COL[u.team === 0 ? 0 : u.team] : COL[u.team];
+      const threat = !world.friendly(u.team, player.team) && (world.time - (u.firedAt ?? -9) < 2.5 || world.time - (u.hitAt ?? -9) < 4);
+      if (threat && !u.def.capital) { put(u.pos.x, u.pos.z, '#ff3b2b', 3 + Math.sin(this.t * 9) * 0.8); continue; }
       put(u.pos.x, u.pos.z, col, u.def.capital ? 4 : u.def.structure ? 2.2 : 2, !!u.def.structure || !!u.def.capital);
     }
-    for (const m of mission.marks) put(m.x, m.z, '#ffd34d', 4.5, false, true);
+    g.globalAlpha = 0.75;
+    for (const m of mission.marks) { const u = m.unit; if (u && !u.alive) continue; put(u ? u.pos.x : m.x, u ? u.pos.z : m.z, m.label === 'PROTECT' || m.label === 'CARRIER' ? COL[0] : AMBER, 3.6, false, true); }
+    g.globalAlpha = 1;
+    for (const m of world.shots.missiles) if (m.target === player) put(m.x, m.z, '#ffb02e', 2.2);
     for (const pd of world.pads) put(pd.x, pd.z, '#74ffd6', 3.5, false, true);
     g.fillStyle = '#fff'; g.beginPath(); g.moveTo(cx, cy - 6); g.lineTo(cx + 4.5, cy + 5); g.lineTo(cx - 4.5, cy + 5); g.closePath(); g.fill();
   }

@@ -123,6 +123,21 @@ const pickWeapon = (u) => {
   return WEAPONS[t && t.isAir && d.weaponAir ? d.weaponAir : t && !t.isAir && d.weaponGround ? d.weaponGround : d.weapon];
 };
 
+// Gunners are not perfect. Each burst is laid a little off, and further off against a fast aircraft,
+// so speed and turning are what keep a pilot alive; a slow, straight approach gets hit.
+function layOff(u, t, w) {
+  const e = u.err || (u.err = { x: 0, y: 0, z: 0, lead: 1, t: 0 });
+  if (u.world.time >= e.t) {
+    e.t = u.world.time + rand(0.7, 1.3);
+    const k = t.isAir ? (w.aimErr ?? 0.012) * (0.4 + Math.hypot(t.vel.x, t.vel.y, t.vel.z) / 130) : 0;
+    e.x = rand(-1, 1) * k; e.y = rand(-1, 1) * k * 0.7; e.z = rand(-1, 1) * k; e.lead = t.isAir ? rand(0.78, 1.12) : 1;
+  }
+  return e;
+}
+
+// No more than two missiles hunt the Talon at once: a battery holds its fire while two are in the air.
+const missileHold = (u, t, w) => w.kind === 'missile' && t.isPlayer && u.world.shots.homing(t) >= 2;
+
 // Turn the turret toward the target (leading it) and fire when lined up.
 function aimAndFire(u, dt, w, from = null) {
   const t = u.target, def = u.def;
@@ -145,9 +160,15 @@ function aimAndFire(u, dt, w, from = null) {
   u.aimed = Math.abs(ey) < 0.06 && Math.abs(ep) < 0.08;
   u.fireT -= dt;
   if (u.fireT > 0 || dist > def.range || !u.aimed) return;
+  if (missileHold(u, t, w)) { u.fireT = 0.8; return; }
   u.muzzlePos(_v, from || P.muzzle);
   if (!clearLine(_v.x, _v.y, _v.z, t.pos.x, t.pos.y + t.cy, t.pos.z)) { u.fireT = 0.4; return; }
-  shoot(u, w, _v, Math.sin(u.aimYaw) * Math.cos(u.aimPitch), Math.sin(u.aimPitch), Math.cos(u.aimYaw) * Math.cos(u.aimPitch), t);
+  const e = layOff(u, t, w);
+  // The lead is misjudged along the target's path; the lay is off by a small angle.
+  const ex = e.x + t.vel.x * lead * (e.lead - 1) / dist, ey2 = e.y + t.vel.y * lead * (e.lead - 1) / dist, ez = e.z + t.vel.z * lead * (e.lead - 1) / dist;
+  let sx = Math.sin(u.aimYaw) * Math.cos(u.aimPitch) + ex, sy = Math.sin(u.aimPitch) + ey2, sz = Math.cos(u.aimYaw) * Math.cos(u.aimPitch) + ez;
+  const sl = Math.hypot(sx, sy, sz); sx /= sl; sy /= sl; sz /= sl;
+  shoot(u, w, _v, sx, sy, sz, t);
 }
 
 function shoot(u, w, from, dx, dy, dz, target) {
@@ -289,7 +310,7 @@ const AI = {
           const l = Math.hypot(gx - _v.x, gy - _v.y, gz - _v.z) || 1;
           shoot(u, w, _v, (gx - _v.x) / l, (gy - _v.y) / l, (gz - _v.z) / l, t);
         }
-        if (def.weapon2 && t.isAir && d < 1100 && d > 260 && dot > 0.94 && u.fire2T <= 0) {
+        if (def.weapon2 && t.isAir && d < 1100 && d > 260 && dot > 0.94 && u.fire2T <= 0 && !missileHold(u, t, WEAPONS[def.weapon2])) {
           u.fire2T = rand(7, 12);
           u.world.shots.fire(WEAPONS[def.weapon2], u.team, u, u.pos.x, u.pos.y - 1, u.pos.z, u.vel.x / sp, u.vel.y / sp, u.vel.z / sp, t, u.vel);
           u.world.audio.shot('missile', u.pos.x, u.pos.y, u.pos.z);
@@ -405,12 +426,13 @@ const AI = {
       u.gunT[i] -= dt;
       if (u.gunT[i] > 0) continue;
       u.muzzlePos(_v, u.muzzles[i]);
-      const lead = dist / w.speed;
-      const ax = t.pos.x + t.vel.x * lead - _v.x, ay = t.pos.y + t.cy + t.vel.y * lead + 0.5 * (w.grav || 0) * lead * lead - _v.y, az = t.pos.z + t.vel.z * lead - _v.z, l = Math.hypot(ax, ay, az) || 1;
+      const e = layOff(u, t, w), lead = dist / w.speed * e.lead;
+      let ax = t.pos.x + t.vel.x * lead - _v.x, ay = t.pos.y + t.cy + t.vel.y * lead + 0.5 * (w.grav || 0) * lead * lead - _v.y, az = t.pos.z + t.vel.z * lead - _v.z, l = Math.hypot(ax, ay, az) || 1;
+      ax += e.x * l; ay += e.y * l; az += e.z * l; l = Math.hypot(ax, ay, az) || 1;
       u.world.shots.fire(w, u.team, u, _v.x, _v.y, _v.z, ax / l, ay / l, az / l, t);
       u.world.fx.muzzle(_v.x, _v.y, _v.z, ax / l, ay / l, az / l, 1.5);
       u.world.audio.shot(w.sound, _v.x, _v.y, _v.z);
-      u.gunT[i] = t.isAir ? rand(0.25, 0.6) : rand(2.2, 4);
+      u.gunT[i] = t.isAir ? rand(0.5, 1.2) : rand(2.2, 4);
     }
   },
 

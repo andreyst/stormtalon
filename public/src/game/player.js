@@ -25,6 +25,7 @@ export class Player {
     this.grounded = true; this.isAir = false; this.jumping = false;
     Object.assign(this, MAX);
     this.shieldT = 0; this.hurtT = 0; this.flood = 0;
+    this.hits = [];                                    // recent hits and where they came from, for the cockpit display
     this.gunT = 0; this.gunSide = 1; this.heavyT = 0; this.missT = 0; this.rack = 1;
     this.aim = new THREE.Vector3(); this.aimUnit = null; this.lock = null; this.lockT = 0;
     this.bombAt = new THREE.Vector3(); this.onPad = false; this.kills = 0; this.score = 0;
@@ -66,6 +67,12 @@ export class Player {
       if (this.hp <= 0) { this.hp = 0; this.die(); }
     }
     this.lastHitBy = by;
+    if (by && by !== this && by.pos) {
+      by.hitAt = this.world.time;
+      let h = this.hits.find((q) => q.by === by);
+      if (!h) { h = { by, x: 0, y: 0, z: 0, t: 0 }; this.hits.push(h); if (this.hits.length > 8) this.hits.shift(); }
+      h.x = by.pos.x; h.y = by.pos.y + (by.cy || 0); h.z = by.pos.z; h.t = 2.5;
+    }
   }
 
   die() {
@@ -105,6 +112,7 @@ export class Player {
 
     if (this.mode === 'jet') this.fly(dt); else this.walk(dt);
 
+    for (let i = this.hits.length - 1; i >= 0; i--) if ((this.hits[i].t -= dt) <= 0) this.hits.splice(i, 1);
     // Shield comes back after a quiet spell.
     this.shieldT -= dt; this.hurtT = Math.max(0, this.hurtT - dt * 0.9);
     if (this.shieldT <= 0 && this.shield < MAX.shield) this.shield = Math.min(MAX.shield, this.shield + 55 * dt);
@@ -305,7 +313,7 @@ export class Player {
     this.fov = damp(this.fov, fov, 4, dt);
     if (Math.abs(cam.fov - this.fov) > 0.05) { cam.fov = this.fov; cam.updateProjectionMatrix(); }
     this.view.grade.uBoost.value = damp(this.view.grade.uBoost.value, this.boosting && this.mode === 'jet' ? 1 : 0, 4, dt);
-    this.view.grade.uHurt.value = Math.max(this.hurtT * 0.8, this.hp < 250 ? 0.35 + Math.sin(this.world.time * 6) * 0.15 : 0);
+    this.view.grade.uHurt.value = Math.max(this.hurtT * 0.5, this.hp < 250 ? 0.35 + Math.sin(this.world.time * 6) * 0.15 : 0);
   }
 
   // Where the crosshair falls in the world, and what it is on.
