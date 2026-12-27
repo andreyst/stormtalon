@@ -108,6 +108,8 @@ export class Player {
     this.aimYaw = wrapAngle(this.aimYaw - I.dx * sens);
     this.aimPitch = clamp(this.aimPitch - I.dy * sens * (I.invert ? -1 : 1), this.mode === 'jet' ? -1.3 : -0.75, this.mode === 'jet' ? 1.3 : 1.05);
     if (I.hit('KeyE') || I.hit('Tab')) this.toggle();
+    // Sprint does not carry over as afterburner when the machine changes shape, nor the other way.
+    if (this.mode !== this.lastMode) { this.lastMode = this.mode; if (I.cancelBoost) I.cancelBoost(); }
     this.m = clamp(this.m + (this.mode === 'jet' ? dt : -dt) / 0.75, 0, 1);
 
     if (this.mode === 'jet') this.fly(dt); else this.walk(dt);
@@ -149,9 +151,16 @@ export class Player {
     const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
     const ground = this.surface(p.x, p.z);
     const wading = ground < 0.5 && this.grounded;
-    const top = (I.down('ShiftLeft') || I.sprint ? 20 : 12.5) * (wading ? 0.55 : 1) * (fwd < 0 ? 0.7 : 1);
     let wx = (sy * fwd + cy * side), wz = (cy * fwd - sy * side);
     const wl = Math.hypot(wx, wz); if (wl > 1) { wx /= wl; wz /= wl; }
+    // On a phone sprint is switched on by a tap; it switches itself off when the machine stops.
+    this.idleT = wl > 0.1 ? 0 : (this.idleT || 0) + dt;
+    if (this.idleT > 0.4 && I.cancelBoost) I.cancelBoost();
+    const sprint = I.down('ShiftLeft') && wl > 0.1;
+    this.sprinting = sprint && this.grounded;
+    const top = (sprint ? 22 : 12.5) * (wading ? 0.55 : 1) * (fwd < 0 ? 0.7 : 1);
+    // Sprinting runs flat out whatever the stick's deflection.
+    if (sprint && wl < 1) { wx /= wl; wz /= wl; }
     const rate = this.grounded ? 5.5 : 1.3;
     if (this.grounded || wl > 0) { v.x = damp(v.x, wx * top, rate, dt); v.z = damp(v.z, wz * top, rate, dt); }
 
@@ -237,7 +246,8 @@ export class Player {
     p.addScaledVector(v, dt);
     p.x = clamp(p.x, -3400, 3400); p.z = clamp(p.z, -3400, 3400);
     if (p.y > 1150) { p.y = 1150; }
-    this.speed = sp; this.boosting = boost;
+    this.speed = sp; this.boosting = boost; this.sprinting = false;
+    if (this.energy <= 1 && I.cancelBoost) I.cancelBoost();
     const nyaw = Math.atan2(dx, dz), rate = wrapAngle(nyaw - oyaw) / Math.max(dt, 1e-3);
     this.yaw = nyaw;
     this.pitch = damp(this.pitch, -Math.asin(clamp(dy, -1, 1)), 12, dt);
@@ -309,7 +319,7 @@ export class Player {
     cam.up.set(0, 1, 0);
     cam.lookAt(_b);
     if (m > 0.01) cam.rotateZ(-this.roll * 0.22 * m);
-    const fov = 62 + m * 6 + clamp((this.speed - 120) / 100, 0, 1) * 14 * m;
+    const fov = 62 + m * 6 + clamp((this.speed - 120) / 100, 0, 1) * 14 * m + (this.sprinting && this.mode === 'walk' ? 7 : 0);
     this.fov = damp(this.fov, fov, 4, dt);
     if (Math.abs(cam.fov - this.fov) > 0.05) { cam.fov = this.fov; cam.updateProjectionMatrix(); }
     this.view.grade.uBoost.value = damp(this.view.grade.uBoost.value, this.boosting && this.mode === 'jet' ? 1 : 0, 4, dt);

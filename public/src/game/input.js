@@ -21,8 +21,8 @@ export class Input {
     this.sens = Number(localStorage.getItem('st.sens')) || 1;
     this.invert = localStorage.getItem('st.invert') === '1';
     this.onLockChange = null; this.onPause = null;
-    // Thumb stick, each axis -1..1 (x: right, y: down), and whether it is pushed right over.
-    this.touch = TOUCH; this.stickX = 0; this.stickY = 0; this.sprint = false;
+    // Thumb stick, each axis -1..1 (x: right, y: down).
+    this.touch = TOUCH; this.stickX = 0; this.stickY = 0;
     addEventListener('keydown', (e) => {
       if (e.code === 'Tab' || e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
       if (!e.repeat) this.pressed.add(e.code);
@@ -50,18 +50,25 @@ export class Input {
     pad.id = 'touch'; pad.innerHTML = PAD;
     document.body.appendChild(pad);
     const stick = pad.querySelector('.stick'), knob = stick.firstChild;
-    const ptr = new Map(); let stickId = null;
+    const ptr = new Map(); let stickId = null, boostWas = false, boostAt = 0;
+    const boostBtn = pad.querySelector('[data-k="boost"]');
+    this.cancelBoost = () => { if (this.keys.delete('ShiftLeft')) boostBtn.classList.remove('on'); };
     const press = (k, on) => {
       if (k === 'fire') this.buttons = on ? this.buttons | 1 : this.buttons & ~1;
       else if (k === 'alt') { this.buttons = on ? this.buttons | 4 : this.buttons & ~4; if (on) this.pressed.add('Mouse2'); }
       else if (k === 'msl') { if (on) { this.keys.add('KeyF'); this.pressed.add('KeyF'); } else this.keys.delete('KeyF'); }
       else if (k === 'jump') { if (on) this.keys.add('Space'); else this.keys.delete('Space'); }
-      else if (k === 'boost') { if (on) this.keys.add('ShiftLeft'); else this.keys.delete('ShiftLeft'); }
+      else if (k === 'boost') {
+        // A tap switches sprint (or the afterburner) on and a second tap switches it off, so the thumb is
+        // free to aim and fire meanwhile; holding the button works too, and letting go then stops it.
+        if (on) { boostWas = this.keys.has('ShiftLeft'); boostAt = performance.now(); this.keys.add('ShiftLeft'); }
+        else if (boostWas || performance.now() - boostAt > 350) this.keys.delete('ShiftLeft');
+      }
       else if (k === 'morph') { if (on) this.pressed.add('KeyE'); }
       else if (k === 'pause') { if (on && this.onPause) this.onPause(); }
     };
-    const rest = () => { stickId = null; this.stickX = this.stickY = 0; this.sprint = false; stick.classList.remove('held'); stick.style.left = stick.style.top = ''; knob.style.transform = ''; };
-    this.release = () => { for (const t of ptr.values()) if (t.k) { press(t.k, false); t.b.classList.remove('on'); } ptr.clear(); rest(); this.buttons = 0; };
+    const rest = () => { stickId = null; this.stickX = this.stickY = 0; stick.classList.remove('held'); stick.style.left = stick.style.top = ''; knob.style.transform = ''; };
+    this.release = () => { for (const t of ptr.values()) if (t.k) { press(t.k, false); t.b.classList.remove('on'); } ptr.clear(); rest(); this.buttons = 0; this.cancelBoost(); };
     pad.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       const b = e.target.closest('[data-k]'), k = b ? b.dataset.k : null;
@@ -77,7 +84,7 @@ export class Input {
         if (m > 1) { x /= m; y /= m; }
         // A small dead zone, so a resting thumb does not creep.
         const d = Math.min(1, m), k = d < 0.14 ? 0 : (d - 0.14) / 0.86 / (d || 1);
-        this.stickX = x * k; this.stickY = y * k; this.sprint = m > 0.94;
+        this.stickX = x * k; this.stickY = y * k;
         knob.style.transform = `translate(${x * STICK}px, ${y * STICK}px)`;
       } else { this.dx += (e.clientX - t.x) * LOOK; this.dy += (e.clientY - t.y) * LOOK; }
       t.x = e.clientX; t.y = e.clientY;
@@ -85,7 +92,7 @@ export class Input {
     const up = (e) => {
       const t = ptr.get(e.pointerId); if (!t) return;
       ptr.delete(e.pointerId);
-      if (t.k) { press(t.k, false); t.b.classList.remove('on'); }
+      if (t.k) { press(t.k, false); t.b.classList.toggle('on', t.k === 'boost' && this.keys.has('ShiftLeft')); }
       if (t.stick) rest();
     };
     addEventListener('pointerup', up); addEventListener('pointercancel', up);
