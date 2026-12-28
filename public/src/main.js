@@ -120,9 +120,18 @@ async function main() {
     window.__game = { world, player, mission, view, input };
   }
 
+  // With a mouse, play only continues once the browser has given the mouse back: resuming asks
+  // for it and onLockChange does the rest. The browser refuses for about a second after Esc and
+  // when no click preceded the request, so a refusal is retried briefly and then asks for a click.
+  let lockTries = 0, lockTimer = 0;
+  const hint = (s) => { $('pauseHint').textContent = s; };
+  function resume() { clearTimeout(lockTimer); state = 'play'; show(null); hint(''); audio.suspend(false); }
   function pause(on) {
-    if (on && state === 'play') { state = 'pause'; show('pause'); $('pauseObj').textContent = mission.objective; audio.suspend(true); }
-    else if (!on && state === 'pause') { state = 'play'; show(null); audio.suspend(false); input.lock(); }
+    if (on && state === 'play') { state = 'pause'; show('pause'); hint(''); $('pauseObj').textContent = mission.objective; audio.suspend(true); }
+    else if (!on && state === 'pause') {
+      if (input.touch || auto) resume();
+      else { lockTries = 0; clearTimeout(lockTimer); input.lock(); }
+    }
   }
 
   function finish(won) {
@@ -150,8 +159,18 @@ async function main() {
   $('toMenu').onclick = $('endMenu').onclick = () => { location.search = ''; };
   $('endNext').onclick = () => go(MISSIONS[MISSIONS.indexOf(def) + 1].id);
   input.onPause = () => pause(true);
-  input.onLockChange = (locked) => { if (!locked && state === 'play' && !auto) pause(true); };
-  addEventListener('keydown', (e) => { if (e.code === 'Escape' && state === 'pause') pause(false); });
+  input.onLockChange = (locked) => {
+    if (locked) { if (state === 'pause') resume(); } else if (state === 'play' && !auto) pause(true);
+  };
+  input.onLockFail = () => {
+    if (state === 'play' && !auto) pause(true);              // refused at launch: wait, do not fly blind
+    if (state !== 'pause') return;
+    clearTimeout(lockTimer);
+    if (++lockTries <= 5) { hint('Taking the mouse back…'); lockTimer = setTimeout(() => { if (state === 'pause') input.lock(); }, 300); }
+    else hint('Click anywhere to take the mouse back');
+  };
+  $('pause').addEventListener('click', (e) => { if (!e.target.closest('button')) pause(false); });
+  addEventListener('keydown', (e) => { if (e.code === 'Escape' && state === 'pause' && !e.repeat) pause(false); });
 
   // Settings.
   $('quality').value = quality; $('sens').value = input.sens; $('vol').value = audio.volume; $('invert').checked = input.invert;

@@ -21,7 +21,7 @@ export class Input {
     this.locked = false;
     this.sens = Number(store.get('st.sens')) || 1;
     this.invert = store.get('st.invert') === '1';
-    this.onLockChange = null; this.onPause = null;
+    this.onLockChange = null; this.onLockFail = null; this.onPause = null; this.lockPromise = false;
     // Thumb stick, each axis -1..1 (x: right, y: down).
     this.touch = TOUCH; this.stickX = 0; this.stickY = 0;
     addEventListener('keydown', (e) => {
@@ -41,6 +41,8 @@ export class Input {
       if (!this.locked) { this.buttons = 0; this.keys.clear(); }
       this.onLockChange && this.onLockChange(this.locked);
     });
+    // Browsers whose request returns no promise report a refusal only through this event.
+    document.addEventListener('pointerlockerror', () => { if (!this.lockPromise && !this.locked && this.onLockFail) this.onLockFail(); });
     if (this.touch) this.initTouch();
   }
 
@@ -116,7 +118,20 @@ export class Input {
     b.classList.toggle('empty', n === 0);
   }
 
-  lock() { if (this.touch) return; const p = this.canvas.requestPointerLock?.({ unadjustedMovement: true }); if (p && p.catch) p.catch(() => this.canvas.requestPointerLock()); }
+  // Ask the browser for the mouse. It may refuse: for about a second after Esc, and whenever the
+  // request does not follow a click or a key (Esc itself does not count). onLockFail reports that.
+  lock() {
+    if (this.touch || this.locked) return;
+    const fail = () => { if (!this.locked && this.onLockFail) this.onLockFail(); };
+    let p;
+    try { p = this.canvas.requestPointerLock({ unadjustedMovement: true }); } catch { fail(); return; }
+    this.lockPromise = !!(p && p.catch);
+    if (this.lockPromise) p.catch((e) => {
+      if (!e || e.name !== 'NotSupportedError') { fail(); return; }
+      const q = this.canvas.requestPointerLock();           // raw mouse input is not available here
+      if (q && q.catch) q.catch(fail);
+    });
+  }
   unlock() { document.exitPointerLock?.(); }
 
   down(code) { return this.keys.has(code); }
