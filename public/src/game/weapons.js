@@ -35,6 +35,27 @@ export class Projectiles {
     this.p = f(3); this.v = f(3); this.life = f(); this.fuse = f();
     this.w = new Array(max); this.team = new Uint8Array(max); this.owner = new Array(max);
     this.missiles = [];
+    this.falling = [];             // the Talon's mortar bombs and bombs in the air, and where each will land
+  }
+
+  // Where a lobbed shot fired from (x, y, z) with velocity (vx, vy, vz) comes down, and when.
+  landing(w, x, y, z, vx, vy, vz) {
+    const h = 0.05; let t = 0;
+    for (let i = 0; i < 260; i++) { vy -= w.grav * h; x += vx * h; y += vy * h; z += vz * h; t += h; if (y < Math.max(heightAt(x, z), 0)) break; }
+    return { x, z, at: this.world.time + t, r: w.splash, id: this.fallId = (this.fallId || 0) + 1 };
+  }
+
+  // Is one of the Talon's bombs coming down on this unit? Crews see most of them, not all, and only
+  // when it has more than a moment still to fall. Returns where to run from, and until when.
+  fallingOn(u) {
+    const now = this.world.time;
+    for (let i = this.falling.length - 1; i >= 0; i--) {
+      const f = this.falling[i];
+      if (f.at < now) { this.falling.splice(i, 1); continue; }
+      if (f.at - now < 0.45 || (u.id * 7 + f.id * 13) % 10 >= 7) continue;
+      if (Math.hypot(u.pos.x - f.x, u.pos.z - f.z) < f.r + 9) return { x: f.x, z: f.z, until: f.at + 0.3 };
+    }
+    return null;
   }
 
   // Fire weapon `w` from (x, y, z) along the unit vector d. `target` matters for flak and missiles.
@@ -56,12 +77,19 @@ export class Projectiles {
     p[i * 3] = x; p[i * 3 + 1] = y; p[i * 3 + 2] = z;
     v[i * 3] = dx * w.speed + (inherit ? inherit.x : 0); v[i * 3 + 1] = dy * w.speed + (inherit ? inherit.y : 0); v[i * 3 + 2] = dz * w.speed + (inherit ? inherit.z : 0);
     this.life[i] = w.life; this.w[i] = w; this.team[i] = team; this.owner[i] = owner;
+    if (owner && owner.isPlayer && w.splash && w.grav > 20) this.falling.push(this.landing(w, x, y, z, v[i * 3], v[i * 3 + 1], v[i * 3 + 2]));
     // Flak bursts when it has flown as far as its target is away.
     this.fuse[i] = w.kind === 'flak' && target ? Math.hypot(target.pos.x - x, target.pos.y + target.cy - y, target.pos.z - z) / w.speed + rand(-0.03, 0.03) : 0;
   }
 
   impact(i, x, y, z, unit, surface) {
     const w = this.w[i], world = this.world, fx = world.fx, team = this.team[i], owner = this.owner[i];
+    // Stopped by a building of the shooter's own side: a home is damaged, anything sturdier shrugs it off.
+    if (unit && this.hitOwn) {
+      if (w.splash) { fx.explode(x, y, z, w.splash * 0.4, 'ground'); world.blast(x, y, z, w.splash, w.dmg, team, owner, unit.def.civil ? unit : null); world.audio.boom(x, y, z, w.splash * 0.5); }
+      else { if (unit.def.civil) world.damage(unit, w.dmg * 0.5, owner); fx.spark(x, y, z, 3); fx.dust(x, y, z, 1.2, 1); }
+      return;
+    }
     if (w.splash) {
       // A hit on the Talon is drawn small, so the pilot can still see who fired it.
       fx.explode(x, y, z, unit && unit.isPlayer ? Math.min(w.splash * 0.2, 2.5) : w.splash * 0.5, surface === 'water' ? 'water' : unit || surface === 'air' ? 'air' : 'ground');
@@ -88,8 +116,8 @@ export class Projectiles {
       life[i] -= dt;
       let dead = life[i] <= 0;
       if (!dead) {
-        const hit = world.sweep(ax, ay, az, bx, by, bz, team[i], w.kind === 'flak' ? 7 : 0);
-        if (hit) { this.impact(i, hit.x, hit.y, hit.z, hit.unit, null); dead = true; }
+        const hit = world.sweep(ax, ay, az, bx, by, bz, team[i], w.kind === 'flak' ? 7 : 0, this.owner[i]);
+        if (hit) { this.hitOwn = hit.own; this.impact(i, hit.x, hit.y, hit.z, hit.unit, null); this.hitOwn = false; dead = true; }
         else {
           const g = heightAt(bx, bz);
           if (by < g) { this.impact(i, bx, g + 0.3, bz, null, 'ground'); dead = true; }
@@ -137,7 +165,7 @@ export class Projectiles {
       const ax = m.x, ay = m.y, az = m.z;
       m.x += m.vx * dt; m.y += m.vy * dt; m.z += m.vz * dt;
       let boom = m.life <= 0, unit = null, surface = 'air';
-      const hit = world.sweep(ax, ay, az, m.x, m.y, m.z, m.team, 2.5);
+      const hit = world.sweep(ax, ay, az, m.x, m.y, m.z, m.team, 2.5, m.owner);
       if (hit) { boom = true; unit = hit.unit; m.x = hit.x; m.y = hit.y; m.z = hit.z; }
       else {
         const g = heightAt(m.x, m.z);
@@ -145,6 +173,7 @@ export class Projectiles {
         else if (world.anchorSolid && world.anchorSolid.inside(m.x, m.y, m.z)) { boom = true; surface = 'ground'; }
       }
       if (boom) {
+        if (hit && hit.own) unit = unit.def.civil ? unit : null;      // flew into one of its own side's buildings
         fx.explode(m.x, m.y, m.z, unit && unit.isPlayer ? 2.2 : w.splash * 0.55, unit ? 'air' : surface);
         world.blast(m.x, m.y, m.z, w.splash, w.dmg, m.team, m.owner, unit);
         world.audio.boom(m.x, m.y, m.z, w.splash * 0.5);

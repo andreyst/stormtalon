@@ -10,7 +10,7 @@ import { lit } from '../world/lit.js';
 import { rng, rand, clamp } from '../util.js';
 
 const _v = new THREE.Vector3();
-const hit = { unit: null, x: 0, y: 0, z: 0 };
+const hit = { unit: null, x: 0, y: 0, z: 0, own: false };
 
 export class World {
   constructor(view, fx, audio) {
@@ -25,6 +25,7 @@ export class World {
     this.pads = [];                // { x, z, r }: where the Talon repairs and rearms
     this.decks = [];               // flat ship decks that can be walked on
     this.drain = 1;                // how fast flight burns energy here (regional hazards raise it)
+    this.blocks = [];              // standing buildings: ground units drive round them
   }
 
   // Height of whatever can be stood on at (x, z): the ground, shallow sea bed, or a ship's deck.
@@ -70,8 +71,10 @@ export class World {
     const u = new Unit(this, type, team, x, y, z, o.yaw ?? 0, o.model);
     if (o.hp) u.hp = u.maxHp = o.hp;
     u.tag = o.tag || null; u.site = o.site || null; u.goal = o.goal || null; u.prey = o.prey || null;
+    u.swim = !!o.swim; u.post = o.post || null; u.route = o.route ? o.route.slice() : null;
     if (def.air && def.ai !== 'gunship') u.vel.set(Math.sin(u.yaw) * (def.speed || 0), 0, Math.cos(u.yaw) * (def.speed || 0));
     this.units.push(u);
+    if (def.structure && !def.spheres) this.blocks.push(u);
     return u;
   }
 
@@ -115,7 +118,10 @@ export class World {
   }
 
   // First hostile unit the segment a->b passes through (within `pad` metres), or null.
-  sweep(ax, ay, az, bx, by, bz, team, pad = 0) {
+  // `own`: who fired. A gun in a fixed emplacement was sited with a clear field of fire: its own side's
+  // buildings do not stop its shots.
+  sweep(ax, ay, az, bx, by, bz, team, pad = 0, own = null) {
+    const fixed = own && own.def && own.def.ai === 'turret';
     const dx = bx - ax, dy = by - ay, dz = bz - az, len2 = dx * dx + dy * dy + dz * dz || 1e-6;
     let bestT = 3; hit.unit = null;
     const test = (u, cx, cy, cz, r) => {
@@ -126,7 +132,16 @@ export class World {
       if (px * px + py * py + pz * pz < r * r && tt < bestT) { bestT = tt; hit.unit = u; }
     };
     const one = (u) => {
-      if (!u.alive || this.friendly(team, u.team)) return;
+      if (!u.alive) return;
+      if (this.friendly(team, u.team)) {
+        // A building stops a shot whoever fired it: walls are cover for both sides. (Not one the gun
+        // is standing against: that shot starts inside its sphere.)
+        if (fixed || !u.def.structure || u.def.spheres) return;
+        const cx = u.pos.x, cy = u.pos.y + u.cy, cz = u.pos.z, r = u.radius * 0.7;
+        if ((ax - cx) ** 2 + (ay - cy) ** 2 + (az - cz) ** 2 < r * r * 1.5) return;
+        test(u, cx, cy, cz, r);
+        return;
+      }
       const cx = u.pos.x, cy = u.pos.y + u.cy, cz = u.pos.z, R = u.radius + pad;
       // Quick reject on the bounding sphere.
       const mx = (ax + bx) * 0.5 - cx, my = (ay + by) * 0.5 - cy, mz = (az + bz) * 0.5 - cz, reach = R + Math.sqrt(len2) * 0.5;
@@ -140,17 +155,35 @@ export class World {
     if (this.player) one(this.player);
     if (!hit.unit) return null;
     if (bestT > 1) bestT -= 1;
+    hit.own = this.friendly(team, hit.unit.team);
     hit.x = ax + dx * bestT; hit.y = ay + dy * bestT; hit.z = az + dz * bestT;
     return hit;
+  }
+
+  // The building standing between a gun and what it wants to shoot (the target itself excepted), or null.
+  blocker(ax, ay, az, bx, by, bz, target) {
+    const dx = bx - ax, dy = by - ay, dz = bz - az, len2 = dx * dx + dy * dy + dz * dz || 1e-6;
+    for (const u of this.units) {
+      if (!u.alive || u === target || !u.def.structure || u.def.spheres) continue;
+      const cx = u.pos.x, cy = u.pos.y + u.cy, cz = u.pos.z, r = u.radius * 0.7;
+      if ((ax - cx) ** 2 + (ay - cy) ** 2 + (az - cz) ** 2 < r * r * 1.5) continue;
+      const t = clamp(((cx - ax) * dx + (cy - ay) * dy + (cz - az) * dz) / len2, 0, 1);
+      const px = ax + dx * t - cx, py = ay + dy * t - cy, pz = az + dz * t - cz;
+      if (px * px + py * py + pz * pz < r * r) return u;
+    }
+    return null;
   }
 
   // Splash damage. team < 0 hurts everyone (exploding fuel does not take sides).
   blast(x, y, z, radius, dmg, team, owner, direct = null) {
     const one = (u) => {
-      if (!u.alive || this.friendly(team, u.team)) return;
-      if (u === direct) { this.damage(u, dmg, owner); return; }
+      if (!u.alive) return;
+      // A shell does not ask whose house it is: homes are hurt by their own side's fire as well.
+      let k = 1;
+      if (this.friendly(team, u.team)) { if (!u.def.civil) return; k = 0.5; }
+      if (u === direct) { this.damage(u, dmg * k, owner); return; }
       const d = Math.hypot(u.pos.x - x, u.pos.y + u.cy - y, u.pos.z - z) - u.radius * 0.8;
-      if (d < radius) this.damage(u, dmg * clamp(1 - d / radius, 0.15, 1) * 0.8, owner);
+      if (d < radius) this.damage(u, dmg * k * clamp(1 - d / radius, 0.15, 1) * 0.8, owner);
     };
     for (let i = this.units.length - 1; i >= 0; i--) if (this.units[i]) one(this.units[i]);
     if (this.player) one(this.player);
@@ -159,8 +192,13 @@ export class World {
   damage(u, amount, by = null) {
     if (!u.alive || u.invulnerable) return;
     if (u.isPlayer) { u.hurt(amount, by); return; }
-    u.hp -= amount; u.lastHitBy = by;
+    u.hp -= amount; u.lastHitBy = by; u.hurtAt = this.time;
     if (by && by.isPlayer && this.onHit) this.onHit(u);
+    // Hit by the Talon, a unit calls it out: its neighbours turn on the Talon too.
+    if (by && by.isPlayer && u.def.ai && !u.def.structure && u.team !== by.team && this.time - (u.calledAt ?? -9) > 4) {
+      u.calledAt = this.time;
+      for (const q of this.units) if (q !== u && q.alive && q.team === u.team && q.def.ai && q.def.hits !== (by.isAir ? 'ground' : 'air') && Math.hypot(q.pos.x - u.pos.x, q.pos.z - u.pos.z) < 260) { q.target = by; q.alertAt = this.time; }
+    }
     if (by && by.alive && u.def.ai && (!u.target || by.isPlayer) && by.team !== u.team && Math.random() < 0.5) u.target = by;
     if (u.hp <= 0) this.destroy(u, by);
     else if (!u.smoking && u.hp < u.maxHp * 0.45) {
@@ -171,6 +209,7 @@ export class World {
   destroy(u, by = null) {
     if (!u.alive) return;
     u.alive = false; u.hp = 0;
+    this.unblock(u);
     const fx = this.fx, def = u.def, p = u.pos;
     this.kills[u.team]++;
     if (u.smoking) u.smoking.dead = true;
@@ -199,6 +238,25 @@ export class World {
       }
     }
     this.onKill && this.onKill(u, by);
+  }
+
+  unblock(u) { const i = this.blocks.indexOf(u); if (i >= 0) this.blocks.splice(i, 1); }
+  // Is (x, z) inside a standing building (with `pad` metres to spare)?
+  inBlock(x, z, pad = 3.5) {
+    for (const b of this.blocks) { const r = b.radius * 0.72 + pad, dx = x - b.pos.x, dz = z - b.pos.z; if (dx * dx + dz * dz < r * r) return b; }
+    return null;
+  }
+
+  // A building that was destroyed before this battle began: its shell stands, cold, and counts for nothing.
+  ruin(u) {
+    u.alive = false; u.hp = 0; u.ruined = true;
+    this.unblock(u);
+    u.obj.traverse((m) => {
+      if (!m.isMesh) return;
+      if (!m.material || m.material.name === 'glow') { m.visible = false; return; }
+      m.material = Array.isArray(m.material) ? m.material.map(wreckMaterial) : wreckMaterial(m.material);
+    });
+    u.obj.scale.y = 0.5;
   }
 
   // Leave the burnt shell where it stood.
@@ -340,7 +398,7 @@ export class World {
     const yard0 = site.r * 0.6;       // the paved compound; the gun line stands on the cleared earth outside it
     at('hq', ...ring(8, face + Math.PI), face);
     const key = [['generator', 58, 2.2], ['radar', 66, -2.1], ['factory', 80, 1.1], ['hangar', 84, -1.0], ['generator', 92, 3.2], ['factory', 100, -2.9]];
-    const nKey = [1, 2, 3, 4, 6][tier - 1];
+    const nKey = o.keys ?? [1, 2, 3, 4, 6][tier - 1];
     for (let i = 0; i < nKey; i++) { const [t, r, a] = key[i]; at(t, ...ring(r, face + a), face + (t === 'hangar' || t === 'factory' ? a + Math.PI : 0)); }
     const nTank = 1 + tier;
     for (let i = 0; i < nTank; i++) { const [x, z] = ring(46 + (i % 2) * 14, face + 0.5 + i * 0.42); at('fueltank', x, z); }
@@ -348,7 +406,7 @@ export class World {
     for (let i = 0; i < tier; i++) at('depot', ...ring(yard0 * R.range(0.5, 0.9), face + 1.9 + i * 0.5), R.range(6.28));
     // Defences on the rim.
     const rim = site.r * 0.82;
-    const nFlak = [2, 3, 4, 5, 6][tier - 1], nSam = [0, 1, 2, 2, 3][tier - 1], nBast = [0, 1, 2, 3, 4][tier - 1];
+    const nFlak = o.flak ?? [2, 3, 4, 5, 6][tier - 1], nSam = o.sam ?? [0, 1, 2, 2, 3][tier - 1], nBast = o.bastion ?? [0, 1, 2, 3, 4][tier - 1];
     for (let i = 0; i < nFlak; i++) at('flak', ...ring(rim * R.range(0.55, 1), (i / nFlak) * 6.28 + R.range(0.5)));
     for (let i = 0; i < nSam; i++) at('sam', ...ring(rim * R.range(0.4, 0.7), (i / Math.max(1, nSam)) * 6.28 + 1 + R.range(0.5)));
     for (let i = 0; i < nBast; i++) at('bastion', ...ring(rim * 0.95, face + (i - (nBast - 1) / 2) * 0.7), face);
@@ -452,6 +510,7 @@ export class World {
     const hq = this.add('ally_hq', TEAM.ALLY, cx, cz, { tag: 'town', site, yaw: 0 });
     const th = site.face ?? R.range(6.28), dx = Math.sin(th), dz = Math.cos(th);
     const placed = [[0, 0, 30], [34, 0, 16]];
+    let nHouse = 0; const spots = [];          // the ends of the streets: where a garrison stands
     // Streets in town coordinates: [along-offset of the street's middle, cross-offset, direction (0 main, 1 across), half length].
     const k = r * 0.72;     // the built-up part; the rest of the cleared ground is fields
     const streets = [[0, 22, 0, k * 0.95], [-k * 0.5, 0, 1, k * 0.6], [k * 0.45, 0, 1, k * 0.66], [0, -k * 0.42, 0, k * 0.7], [0, k * 0.62, 0, k * 0.55]];
@@ -459,6 +518,7 @@ export class World {
     for (const [a0, c0, dir, half] of streets) {
       const p0 = dir ? world(a0, c0 - half) : world(a0 - half, c0), p1 = dir ? world(a0, c0 + half) : world(a0 + half, c0);
       this.road(p0[0], p0[1], p1[0], p1[1], dir || c0 < 0 ? 6 : 8);
+      spots.push({ x: p0[0], z: p0[1] }, { x: p1[0], z: p1[1] });
       for (const side of [-1, 1]) {
         for (let t = -half + 9 + R.range(8); t < half - 6; t += R.range(15, 22)) {
           if (R() < 0.14 || placed.length > 82) continue;   // a gap: a yard, a garden
@@ -473,7 +533,10 @@ export class World {
           // Face the street.
           const fx = dir ? -Math.sign(off) * dx : -Math.sign(off) * dz, fz = dir ? -Math.sign(off) * dz : Math.sign(off) * dx;
           const model = R.pick(['house_a', 'house_a', 'house_b', 'house_c']);
-          this.add('house', TEAM.ALLY, cx + lx, cz + lz, { yaw: Math.atan2(fx, fz) + R.range(-0.06, 0.06), tag: 'town', site, model });
+          const hs = this.add('house', TEAM.ALLY, cx + lx, cz + lz, { yaw: Math.atan2(fx, fz) + R.range(-0.06, 0.06), tag: 'town', site, model });
+          hs.idx = nHouse++;
+          // Burnt out in an earlier battle and not yet rebuilt: a cold shell.
+          if (o.ruins && o.ruins.has(hs.idx)) this.ruin(hs);
         }
       }
     }
@@ -482,6 +545,7 @@ export class World {
     for (let i = 0; i < (o.flak ?? 3); i++) this.add('flak', TEAM.ALLY, cx + Math.sin(i * 2.1) * site.r * 0.7, cz + Math.cos(i * 2.1) * site.r * 0.7, { tag: 'town', site });
     this.prop('pad', cx + 34, cz);
     this.pads.push({ x: cx + 34, z: cz, r: 15 });
+    hq.houses = nHouse; hq.spots = spots;
     return hq;
   }
 }

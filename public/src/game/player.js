@@ -9,7 +9,8 @@ import { FOOT } from '../world/anchor-shape.js';
 import { clamp, damp, wrapAngle, rand, smooth } from '../util.js';
 
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _f = new THREE.Vector3();
-const JET_POSE = { hx: 1.48, kx: 0.1, fx: 1.25, roll: 0 };
+// In flight the legs lie back along the hull and the feet fold up flat under the shins.
+const JET_POSE = { hx: 1.48, kx: 0.1, fx: -1.5, roll: 0 };
 const STAND = 5.25;
 const ZOOM = [0, 22, 9];                    // field of view, degrees, at each zoom step (0: the normal view)
 export const ZOOM_X = [1, 3, 7];
@@ -223,8 +224,10 @@ export class Player {
     // ground eases off smoothly with it. Above SKID the feet cannot keep up at all and it slides, shedding
     // speed quickly in a cloud of dust.
     const hs = Math.hypot(v.x, v.z), over = Math.max(0, hs - top);
-    const rate = this.grounded ? 5.5 / (1 + over * 0.22) : 1.3;
-    if (this.grounded || wl > 0) { v.x = damp(v.x, wx * top, rate, dt); v.z = damp(v.z, wz * top, rate, dt); }
+    const rate = this.grounded ? 5.5 / (1 + over * 0.22) : 2.4;
+    // In the air it can be steered, and it keeps the speed it left the ground with.
+    const air = this.grounded ? top : Math.max(top, Math.min(hs, 38));
+    if (this.grounded || wl > 0) { v.x = damp(v.x, wx * air, rate, dt); v.z = damp(v.z, wz * air, rate, dt); }
     if (this.grounded && hs > SKID) {
       const k = (SKID + (hs - SKID) * Math.exp(-3 * dt)) / hs; v.x *= k; v.z *= k;
       this.skidT = (this.skidT || 0) + dt;
@@ -232,15 +235,24 @@ export class Player {
     }
     this.runout = this.grounded ? over : 0;
 
-    // Jump jets: hold to climb, burning energy.
-    const thrust = I.down('Space') && this.energy > 0;
+    // Jump jets. A press on the ground is a leap: a hard kick upward and along the way the machine is
+    // moving (further at a sprint). Held, the jets keep burning: it climbs, and can be flown through the air.
+    const thrust = I.down('Space') && this.energy > 0, press = thrust && !this.wasThrust;
+    this.wasThrust = I.down('Space');
     this.jumping = thrust;
-    if (thrust) {
-      v.y = Math.min(24, v.y + 62 * dt);
-      this.energy = Math.max(0, this.energy - 19 * dt);
-      if (this.grounded) { this.grounded = false; fx.dust(p.x, ground, p.z, 6, 6); v.y = Math.max(v.y, 9); }
+    if (press && this.grounded && this.energy > 5) {
+      const k = sprint ? 17 : 11;
+      this.grounded = false; this.energy -= 5; this.leapT = 0.3;
+      v.y = 19; v.x += wx * k; v.z += wz * k;
+      fx.dust(p.x, ground, p.z, 8, 12); if (ground < 0.3) fx.splash(p.x, p.z, 5);
+      w.audio.leap(); this.camKick += 0.18;
     }
-    if (!this.grounded) v.y -= 26 * dt;
+    this.leapT = Math.max(0, (this.leapT || 0) - dt);
+    if (thrust && !this.leapT) {
+      v.y = Math.min(26, v.y + 66 * dt);
+      this.energy = Math.max(0, this.energy - 19 * dt);
+    }
+    if (!this.grounded) v.y -= 30 * dt;
 
     // Do not walk up cliffs.
     let nx = p.x + v.x * dt, nz = p.z + v.z * dt;
@@ -269,6 +281,13 @@ export class Player {
         const hard = -v.y;
         if (hard > 48) this.hurt(Math.min((hard - 48) * 4, 220), null);
         if (hard > 8) { fx.dust(p.x, g2, p.z, 3 + hard * 0.2, 8); w.audio.step(p.x, p.y, p.z, 2 + hard * 0.1); fx.shake = Math.min(1.2, fx.shake + hard * 0.02); if (g2 < 0.3) fx.splash(p.x, p.z, 5); }
+        // Coming down hard is a weapon: the shock of the landing hurts whatever it comes down among.
+        if (hard > 15) {
+          const r = 8 + hard * 0.28;
+          w.blast(p.x, g2 + 1.5, p.z, r, 50 + hard * 5.5, this.team, this);
+          for (let i = 0; i < 10; i++) { const a = i * 0.628; fx.dust(p.x + Math.sin(a) * r * 0.6, this.surface(p.x + Math.sin(a) * r * 0.6, p.z + Math.cos(a) * r * 0.6), p.z + Math.cos(a) * r * 0.6, 3.5, 2); }
+          w.audio.boom(p.x, p.y, p.z, 5 + hard * 0.15); this.stompR = r;
+        }
         // It lands crouched, and rises as the legs take the weight.
         p.y = clamp(p.y, rest - 1.9, rest - Math.min(1.1, hard * 0.04)); v.y = 0; this.grounded = true; this.crouch = rest - p.y; this.gait.plant(p.x, p.z, this.yaw, this.footing);
       }

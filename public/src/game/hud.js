@@ -6,7 +6,8 @@ import { CAST } from './campaign.js';
 import { ZOOM_X } from './player.js';
 
 const COL = ['#62d0ff', '#ff5b47', '#c79bff', '#74ffd6'];
-const AMBER = '#ffd98a';      // objective markers: pale, so they do not shout over the battlefield
+const AMBER = '#ffd98a';      // the bomb and mortar sights
+const FOE = '#ff9c8e';        // enemy objective markers: pale red, turning full red when the gun is firing at the Talon
 const NAMES = {
   tank: 'Tank', flak: 'Flak gun', bastion: 'Bastion gun', sam: 'Missile battery', strider: 'Strider', fighter: 'Fighter', gunship: 'Gunship', bomber: 'Bomber',
   frigate: 'Frigate', airship: 'Airship', carrier: 'Carrier', hq: 'Headquarters', generator: 'Generator', radar: 'Radar', factory: 'Factory', hangar: 'Hangar',
@@ -107,9 +108,9 @@ export class Hud {
         if (u) this.marked.add(u);
         const threat = u && !friend && hot(u);
         g.globalAlpha = threat ? 1 : clamp(1.15 - d / 2600, 0.5, 0.95);
-        this.caret(p.x, p.y - 5 * s, threat ? RED : friend ? COL[0] : AMBER, threat);
+        this.caret(p.x, p.y - 5 * s, threat ? RED : friend ? COL[0] : FOE, threat);
         const cd = Math.hypot(p.x - cx, p.y - cy);
-        if (cd < focusD) { focusD = cd; focus = { u, x: p.x, y: p.y, d, label: m.label, col: threat ? RED : friend ? COL[0] : AMBER }; }
+        if (cd < focusD) { focusD = cd; focus = { u, x: p.x, y: p.y, d, label: m.label, col: threat ? RED : friend ? COL[0] : FOE }; }
       } else if (d < grp.d) { grp.d = d; grp.x = p.x; grp.y = p.y; grp.behind = p.behind; }
     }
     g.globalAlpha = 1;
@@ -119,7 +120,7 @@ export class Hud {
       if (grp.on || grp.d > 1e8) continue;
       let dx = grp.x - cx, dy = grp.y - cy; if (grp.behind) { dx = -dx; dy = -dy; }
       const k = Math.min((cx - 46 - Math.max(this.inL, this.inR)) / Math.abs(dx || 1), (cy - 46) / Math.abs(dy || 1));
-      const x = cx + dx * k, y = cy + dy * k, a = Math.atan2(dy, dx), col = grp.friend ? COL[0] : AMBER;
+      const x = cx + dx * k, y = cy + dy * k, a = Math.atan2(dy, dx), col = grp.friend ? COL[0] : FOE;
       g.save(); g.translate(x, y); g.rotate(a);
       for (const [lw, c] of [[4.5, 'rgba(0,0,0,0.35)'], [2, col]]) { g.strokeStyle = c; g.lineWidth = lw; g.lineJoin = 'round'; g.beginPath(); g.moveTo(-5, -8); g.lineTo(6, 0); g.lineTo(-5, 8); g.stroke(); }
       g.restore();
@@ -127,10 +128,47 @@ export class Hud {
     }
 
     // Who is shooting at the Talon: a red caret over every gun that has just fired at it or hit it.
+    // And who is on its side: a small blue tick over every allied machine in the fight, so the pilot
+    // can see where the line is.
     for (const u of world.units) {
-      if (!u.alive || this.marked.has(u) || !hot(u) || world.friendly(u.team, player.team)) continue;
+      if (!u.alive || this.marked.has(u)) continue;
+      if (world.friendly(u.team, player.team)) {
+        if (!u.def.ai || u.def.ai === 'turret' || u.def.capital) continue;
+        const d = Math.hypot(u.pos.x - player.pos.x, u.pos.y - player.pos.y, u.pos.z - player.pos.z);
+        if (d > 1600 || d < 25) continue;
+        this.project(cam, u.pos.x, top(u), u.pos.z, p);
+        if (!inView(p)) continue;
+        const a = 4 * s, y = p.y - 6 * s;
+        g.globalAlpha = clamp(1.3 - d / 1500, 0.35, 0.9);
+        for (const [lw, c] of [[3.5, 'rgba(0,0,0,0.4)'], [1.6, COL[0]]]) { g.strokeStyle = c; g.lineWidth = lw; g.lineJoin = 'round'; g.beginPath(); g.moveTo(p.x - a, y - a); g.lineTo(p.x, y); g.lineTo(p.x + a, y - a); g.stroke(); }
+        g.globalAlpha = 1;
+        continue;
+      }
+      if (!hot(u)) continue;
       this.project(cam, u.pos.x, top(u), u.pos.z, p);
       if (inView(p)) this.caret(p.x, p.y - 5 * s, RED, true);
+    }
+    // A place of ours that is being attacked: its name, where it is, and how the count stands.
+    if (mission.battle) for (const q of mission.battle.posts) {
+      if (!q.fight || q.side !== 0) continue;
+      const d = Math.hypot(q.x - player.pos.x, q.z - player.pos.z);
+      if (d < q.r) continue;                             // the pilot is already there
+      this.project(cam, q.x, (q.y ?? 20) + 30, q.z, p);
+      const blink = 0.6 + 0.4 * Math.sin(this.t * 7), label = `${q.name.toUpperCase()}  ${q.ally} v ${q.foe}`;
+      g.globalAlpha = blink;
+      if (inView(p)) {
+        g.strokeStyle = COL[0]; g.lineWidth = 1.5; g.beginPath(); g.moveTo(p.x, p.y - 7 * s); g.lineTo(p.x + 6 * s, p.y); g.lineTo(p.x, p.y + 7 * s); g.lineTo(p.x - 6 * s, p.y); g.closePath(); g.stroke();
+        this.text(label, p.x, p.y - 13 * s, 12, COL[0], 'center', 700);
+      } else {
+        let dx = p.x - cx, dy = p.y - cy; if (p.behind) { dx = -dx; dy = -dy; }
+        const k = Math.min((cx - 46 - Math.max(this.inL, this.inR)) / Math.abs(dx || 1), (cy - 46) / Math.abs(dy || 1));
+        const x = cx + dx * k, y = cy + dy * k, a = Math.atan2(dy, dx);
+        g.save(); g.translate(x, y); g.rotate(a);
+        for (const [lw, c] of [[4.5, 'rgba(0,0,0,0.35)'], [2, COL[0]]]) { g.strokeStyle = c; g.lineWidth = lw; g.lineJoin = 'round'; g.beginPath(); g.moveTo(-5, -8); g.lineTo(6, 0); g.lineTo(-5, 8); g.stroke(); }
+        g.restore();
+        this.text(label, x - Math.cos(a) * 16, y - Math.sin(a) * 16 + (Math.abs(Math.sin(a)) > 0.7 ? (Math.sin(a) > 0 ? -8 : 16) * s : 4), 12, COL[0], Math.cos(a) > 0.5 ? 'right' : Math.cos(a) < -0.5 ? 'left' : 'center', 700);
+      }
+      g.globalAlpha = 1;
     }
 
     // Lock bracket.
@@ -225,7 +263,8 @@ export class Hud {
     // Objective, top left.
     this.text('OBJECTIVE', ml, 34 * s, 12, 'rgba(255,255,255,0.6)');
     this.text(mission.objective, ml, 58 * s, 20, '#fff', 'left', 700);
-    if (mission.detail) this.text(mission.detail, ml, 82 * s, 16, '#ffd34d');
+    if (mission.battle) this.front(mission, ml, 82 * s);
+    else if (mission.detail) this.text(mission.detail, ml, 82 * s, 16, '#ffd34d');
 
     // Kill feed, top right.
     let fy = 222 * s;
@@ -272,6 +311,25 @@ export class Hud {
       g.globalAlpha = 1;
     }
     this.threats(player, world, cam, p);
+  }
+
+  // The state of the battle, one entry for each place being fought over: its name in the colour of
+  // whoever holds it (blinking while it is being attacked), then how many of ours and of theirs are there.
+  front(mission, x, y) {
+    const g = this.g, s = this.s, size = this.touch ? 11 : 13;
+    for (const q of mission.battle.posts) {
+      const col = COL[q.side === 0 ? 0 : 1], name = (this.touch && q.short ? q.short : q.name).toUpperCase();
+      g.globalAlpha = q.fight ? 0.55 + 0.45 * Math.sin(this.t * 8) : 1;
+      this.text(name, x, y, size, col, 'left', 700);
+      g.globalAlpha = 1;
+      x += g.measureText(name).width + 6 * s;
+      for (const [n, c] of [[q.ally, COL[0]], [q.foe, COL[1]]]) {
+        this.text(String(n), x, y, size + 1, n ? c : 'rgba(255,255,255,0.35)', 'left', 700);
+        x += g.measureText(String(n)).width + 4 * s;
+      }
+      x += (this.touch ? 7 : 12) * s;
+    }
+    if (mission.detail) this.text(mission.detail, this.touch ? x : 28 * s + this.inL, this.touch ? y : y + 22 * s, this.touch ? 11 : 15, '#ffd34d');
   }
 
   threats(player, world, cam, p) {
@@ -362,10 +420,18 @@ export class Hud {
       put(u.pos.x, u.pos.z, col, u.def.capital ? 4 : u.def.structure ? 2.2 : 2, !!u.def.structure || !!u.def.capital);
     }
     g.globalAlpha = 0.75;
-    for (const m of mission.marks) { const u = m.unit; if (u && !u.alive) continue; put(u ? u.pos.x : m.x, u ? u.pos.z : m.z, m.label === 'PROTECT' || m.label === 'CARRIER' ? COL[0] : AMBER, 3.6, false, true); }
+    for (const m of mission.marks) { const u = m.unit; if (u && !u.alive) continue; put(u ? u.pos.x : m.x, u ? u.pos.z : m.z, m.label === 'PROTECT' || m.label === 'CARRIER' ? COL[0] : FOE, 3.6, false, true); }
     g.globalAlpha = 1;
     for (const m of world.shots.missiles) if (m.target === player) put(m.x, m.z, '#ffb02e', 2.2);
     for (const pd of world.pads) put(pd.x, pd.z, '#74ffd6', 3.5, false, true);
+    // The places being fought over: a diamond in the colour of whoever holds each.
+    if (mission.battle) for (const q of mission.battle.posts) {
+      const dx = q.x - player.pos.x, dz = q.z - player.pos.z;
+      let px = -(dx * cyw - dz * sy), py = -(dx * sy + dz * cyw) * player.inv; const d = Math.hypot(px, py), k = d > range ? range / d : 1;
+      px = cx + (px * k / range) * R; py = cy + (py * k / range) * R;
+      g.strokeStyle = COL[q.side === 0 ? 0 : 1]; g.lineWidth = q.fight ? 2 : 1.2; g.globalAlpha = q.fight ? 0.6 + 0.4 * Math.sin(this.t * 8) : 0.9;
+      g.beginPath(); g.moveTo(px, py - 5); g.lineTo(px + 5, py); g.lineTo(px, py + 5); g.lineTo(px - 5, py); g.closePath(); g.stroke(); g.globalAlpha = 1;
+    }
     g.fillStyle = '#fff'; g.beginPath(); g.moveTo(cx, cy - 6); g.lineTo(cx + 4.5, cy + 5); g.lineTo(cx - 4.5, cy + 5); g.closePath(); g.fill();
   }
 }

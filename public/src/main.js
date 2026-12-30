@@ -26,6 +26,8 @@ const P = new URLSearchParams(location.search);
 const $ = (id) => document.getElementById(id);
 const show = (id) => { for (const s of document.querySelectorAll('.screen')) s.classList.toggle('show', s.id === id); };
 const progress = () => Math.min(MISSIONS.length, Number(store.get('st.progress')) || 0);
+// What each mission won so far left behind (homes burnt, crews lost, what was destroyed): later missions read it.
+const past = () => { try { return JSON.parse(store.get('st.out') || '{}'); } catch { return {}; } };
 const go = (id, launch = true) => { const q = new URLSearchParams(); q.set('m', id); if (launch) q.set('go', '1'); if (P.get('quality')) q.set('quality', P.get('quality')); location.search = q.toString(); };
 
 async function main() {
@@ -95,6 +97,8 @@ async function main() {
     $('briefTitle').textContent = def.title;
     $('briefText').innerHTML = '';
     for (const t of def.brief) { const p = document.createElement('p'); p.textContent = t; $('briefText').appendChild(p); }
+    // What earlier missions left behind that changes this one.
+    for (const t of def.carry ? def.carry(past()) : []) { const p = document.createElement('p'); p.className = 'carry'; p.textContent = t; $('briefText').appendChild(p); }
     $('launch').focus();
   }
 
@@ -106,7 +110,7 @@ async function main() {
     world.player = player;
     player.msg = (t) => hud.message(t);
     world.onHit = () => { hud.hitT = 0.12; };
-    mission = new Mission(def, region, world, player, hud);
+    mission = new Mission(def, region, world, player, hud, past());
     hazards = new Hazards(world, view, region);
     mission.start();
     // Build every shader now, so the first minute of the fight does not stutter.
@@ -138,13 +142,16 @@ async function main() {
     state = 'end'; input.unlock();
     const i = MISSIONS.indexOf(def), last = i === MISSIONS.length - 1;
     // Saved the moment it is won: closing the game before the end screen must not lose it.
-    if (won) store.set('st.progress', Math.max(progress(), i + 1));
+    const out = won ? mission.outcome() : null;
+    if (won) { store.set('st.progress', Math.max(progress(), i + 1)); const all = past(); all[def.id] = out.save; store.set('st.out', JSON.stringify(all)); }
     setTimeout(() => {
       show('end');
       $('endKind').textContent = won ? (last ? 'The campaign is over' : 'Mission complete') : 'Mission failed';
       $('endTitle').textContent = def.title;
       $('endText').innerHTML = '';
       const p = document.createElement('p'); p.textContent = won ? def.win : mission.reason; $('endText').appendChild(p);
+      // What it cost, and what carries into the missions after it.
+      if (out && out.lines.length) { const ul = document.createElement('ul'); ul.className = 'tally'; for (const t of out.lines) { const li = document.createElement('li'); li.textContent = t; ul.appendChild(li); } $('endText').appendChild(ul); }
       $('endStats').textContent = `Destroyed ${player.kills}  ·  Score ${player.score}  ·  Time ${Math.floor(mission.time / 60)}:${String(Math.floor(mission.time % 60)).padStart(2, '0')}`;
       $('endNext').style.display = won && !last ? '' : 'none';
       $('endRetry').className = won ? '' : 'primary';
@@ -177,6 +184,7 @@ async function main() {
   $('quality').onchange = (e) => { store.set('st.quality', e.target.value); location.reload(); };
   $('sens').oninput = (e) => { input.sens = Number(e.target.value); store.set('st.sens', input.sens); };
   $('vol').oninput = (e) => audio.setVolume(Number(e.target.value));
+  $('music').checked = audio.musicOn; $('music').onchange = (e) => audio.setMusic(e.target.checked);
   $('invert').onchange = (e) => { input.invert = e.target.checked; store.set('st.invert', input.invert ? '1' : '0'); };
 
   // ---- Loop --------------------------------------------------------------------------------------
@@ -230,6 +238,7 @@ async function main() {
       sim(dt);
       audio.listen(cam.position, player.heading);
       audio.engine(player.mode === 'jet', player.speed, player.boosting, player.jumping, player.alive);
+      audio.frame(dt, world, player);
       view.focusShadow(player.pos, player.mode === 'jet' ? 380 : 150);
     } else {
       // Behind the menus: a slow turn around the sea in front of the carrier.

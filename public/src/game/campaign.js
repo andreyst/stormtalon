@@ -8,17 +8,17 @@
 import { TEAM, markUnits, fmtTime } from './mission.js';
 
 const { ALLY, CONCORD, RAIDER, WILD } = TEAM;
-const A = 'ARLEN', D = 'DACE', V = 'VARN', H = 'HALE', M = 'MAREN', Q = 'QUINCE', S = 'ASHE';
+const A = 'ARLEN', D = 'DACE', V = 'VARN', H = 'HALE', M = 'MAREN', Q = 'QUINCE', S = 'ASHE', M_ = 'BRANN';
 
 export const CAST = {
   ARLEN: 'Harbourmaster Tovah Arlen, Compact command', DACE: 'Dace, your wing', VARN: 'Marshal-Regent Ilse Varn',
-  HALE: 'Captain Joss Hale, Iron Concord', MAREN: 'Maren', QUINCE: 'Factor Quince, Brokers\' Exchange', ASHE: 'Mother Ashe of the Stormborn',
+  HALE: 'Captain Joss Hale, Iron Concord', BRANN: 'Sergeant Brann, Haven militia', MAREN: 'Maren', QUINCE: 'Factor Quince, Brokers\' Exchange', ASHE: 'Mother Ashe of the Stormborn',
 };
 
 const keyMarks = (g, tag, label = 'DESTROY') => markUnits(g.world.find((u) => u.tag === tag && u.def.key), label);
 const tagMarks = (g, tag, label = 'DESTROY') => markUnits(g.units(tag), label);
 const padMark = (g) => { const c = g.vars.carrier; return c ? [{ x: g.world.pads[0].x, y: c.spawn.y + 6, z: g.world.pads[0].z, label: 'CARRIER' }] : []; };
-const townFail = (g) => (g.alive('town', (u) => u.type === 'ally_hq') === 0 ? `${g.vars.townName} has fallen.` : g.lost.town > g.vars.townMax ? `Too much of ${g.vars.townName} was destroyed.` : null);
+const townFail = (g) => (g.alive('town', (u) => u.type === 'ally_hq') === 0 ? `${g.vars.townName} has fallen.` : g.homes() < g.vars.homesMin ? `Too much of ${g.vars.townName} was destroyed.` : null);
 
 // Things every mission needs: the carrier, and the Talon on its deck.
 function common(g, o = {}) {
@@ -28,11 +28,40 @@ function common(g, o = {}) {
   g.player.place(g.vars.carrier.spawn.x, g.vars.carrier.spawn.z, c.yaw + Math.PI);
   g.spawn('fighter', ALLY, c.x, c.z - 500, o.wing ?? 2, { alt: 260, tag: 'wing' });
 }
+// What an earlier mission left behind (see Mission.outcome), or null.
+const past = (g, id) => g.past[id] || null;
+
 function town(g, id, o = {}) {
-  const s = g.site(id);
-  g.town(id, o);
-  g.vars.townName = s.name; g.vars.townMax = o.max ?? 16;
-  g.spawn('tank', ALLY, s.x, s.z - s.r * 0.6, o.tanks ?? 5, { tag: 'guard', spread: 60 });
+  const s = g.site(id), key = g.region.id + '/' + id, at = MISSIONS.indexOf(g.def);
+  // Homes burnt out in an earlier battle stay burnt out, less the third that people have rebuilt since.
+  let ruins = [];
+  for (let i = at - 1; i >= 0; i--) { const r = g.past[MISSIONS[i].id]?.ruins?.[key]; if (r) { ruins = r; break; } }
+  ruins = ruins.filter((n) => (n + at) % 3 !== 0).slice(0, 16);
+  const hall = g.town(id, { ...o, ruins: new Set(ruins) });
+  g.ruins[key] = new Set(ruins);
+  // The town is lost when its hall falls or fewer than half its homes stand.
+  g.vars.townName = s.name; g.vars.homes = hall.houses; g.vars.homesMin = Math.ceil(hall.houses * 0.5);
+  if (o.tanks !== 0) g.spawn('tank', ALLY, s.x, s.z - s.r * 0.6, o.tanks ?? 5, { tag: 'guard', spread: 60 });
+  return hall;
+}
+
+// How many crews guard Port Haven after First Light: the more that came home, the more there are.
+const guards = (g) => { const f = past(g, 'first-light'); return f && f.sent ? Math.max(3, Math.min(7, 3 + Math.round(4 * f.crews / f.sent))) : 5; };
+// What the briefing says about the state First Light left things in.
+const afterFirstLight = (P, extra) => {
+  const f = P['first-light']; if (!f) return [];
+  const burnt = (f.ruins && f.ruins['shallows/town'] || []).length;
+  return [`Port Haven after First Light: ${burnt ? `${burnt} homes were burnt out, and the town has rebuilt what it could` : 'not a home was lost'}. ${f.crews} of its ${f.sent} tank crews came back to guard it.`, ...extra(f)];
+};
+
+// n tanks posted round a place to hold it; they fight from there and do not chase. o.from: where they set out from.
+function hold(g, team, post, n, tag, o = {}) {
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * 6.28 + post.x, [x, z] = g.land(post.x + Math.sin(a) * 34, post.z + Math.cos(a) * 34);
+    out.push(...g.spawn('tank', team, o.from ? o.from.x + i * 9 : x, o.from ? o.from.z : z, 1, { tag, post: { x, z, leash: o.leash ?? 60 } }));
+  }
+  return out;
 }
 
 export const MISSIONS = [
@@ -40,44 +69,109 @@ export const MISSIONS = [
   {
     id: 'first-light', region: 'shallows', title: 'First Light', place: 'The Verdant Shallows',
     brief: [
-      'Port Haven woke to engines. In the night the Iron Concord put a landing force on our own beach and dug in at Outpost Sparrow across the strait. They have come for the Anchor that keeps our sky calm.',
+      'Port Haven woke to engines. In the night the Iron Concord dug in at Outpost Sparrow across the strait, and at first light its armour took to the water. They have come for the Anchor that keeps our sky calm.',
       'Their Marshal-Regent says she is saving everyone: one great Anchor over her city, fed with the hearts of the small ones, and all of us brought in under ration. Nobody here was asked.',
-      'You fly the only battle engine the Compact owns. Stop the armour marching on the town, then cross the strait and take Sparrow apart. Our tanks will go in beside you.',
+      'You fly the only battle engine the Compact owns. Their tanks swim the strait in waves and will keep coming while Sparrow stands; ours are crossing the other way to assault it. You cannot be everywhere. Break Sparrow\'s headquarters to end it, and choose what you can afford to lose on the way.',
     ],
     win: 'Sparrow is burning and the town still stands. Among the Concord dead the harbour crews find ration cards, each stamped with a family size. They were promised their children would eat.',
     setup(g) {
-      common(g); town(g, 'town');
-      g.base('sparrow', 1);
-      const t = g.site('town');
-      g.spawn('tank', CONCORD, t.x + 660, t.z + 40, 4, { tag: 'landing', goal: 'town', spread: 50 });
-      g.spawn('tank', CONCORD, t.x - 580, t.z - 120, 3, { tag: 'landing', goal: 'town', spread: 50 });
+      common(g);
+      const hall = town(g, 'town', { tanks: 0 }), T = g.site('town'), S = g.site('sparrow');
+      g.base('sparrow', 1, { keys: 4, flak: 3, bastion: 1, garrison: { tank: 3 } });
+      const key = (type) => g.world.find((u) => u.tag === 'sparrow' && u.type === type)[0];
+      const yard = key('factory'), hangar = key('hangar'), v = g.vars;
+      Object.assign(v, { hall, yard, hangar, hq: key('hq'), radar: key('radar'), gen: key('generator') });
+      v.hq.hp = v.hq.maxHp = 8000;      // dug in: it takes more than one pass to break
+      // The places the battle is fought over. Armour swims the strait between the two beaches on the
+      // Sparrow side and the two shores of Haven.
+      const P = {
+        town: { id: 'town', name: 'Port Haven', short: 'Haven', x: T.x, z: T.z, r: T.r + 30, fixed: true },
+        east: { id: 'east', name: 'East Shore', short: 'East', x: 220, z: 1810, r: 150 },
+        north: { id: 'north', name: 'North Shore', short: 'North', x: -470, z: 1630, r: 150 },
+        beach: { id: 'beach', name: 'Sparrow Beach', short: 'Beach', x: 545, z: 1290, r: 140, side: CONCORD },
+        sparrow: { id: 'sparrow', name: 'Sparrow', x: S.x, z: S.z, r: S.r + 20, side: CONCORD, fixed: true },
+      };
+      const B = g.fight(Object.values(P)), gate = { x: S.x, z: S.z + 160 }, west = { x: -140, z: 1260 };
+      // The Compact: a garrison at the ends of the streets facing the shores, and a picket on each shore.
+      const near = (q) => [...hall.spots].sort((a, b) => Math.hypot(a.x - q.x, a.z - q.z) - Math.hypot(b.x - q.x, b.z - q.z));
+      for (const sp of [...near(P.east).slice(0, 2), ...near(P.north).slice(0, 2)]) g.spawn('tank', ALLY, sp.x, sp.z, 1, { tag: 'guard', post: { x: sp.x, z: sp.z, leash: 55 } });
+      hold(g, ALLY, P.east, 2, 'picket'); hold(g, ALLY, P.north, 2, 'picket');
+      hold(g, CONCORD, P.beach, 2, 'sparrow');
+      // The Concord's armour: out of Sparrow's gate, down to the water, across, and up the road to town.
+      const wave = (side, n, from = null) => g.spawn('tank', CONCORD, from ? from.x : gate.x + (side === 'east' ? 50 : -50), from ? from.z : gate.z, n,
+        { tag: 'wave', swim: true, spread: 34, goal: from ? P[side] : side === 'east' ? P.beach : west, route: from ? [T] : [P[side], T] });
+      wave('east', 3, { x: 420, z: 1560 }); wave('north', 2, { x: -330, z: 1400 });      // the first of them are already in the water
+      B.flow({ first: 70, every: 80, when: () => yard.alive, send: (_, k) => {
+        // With its radar up, Sparrow sees which shore is the weaker and lands there.
+        const e = P.east.side === ALLY ? P.east.ally : -1, n = P.north.side === ALLY ? P.north.ally : -1;
+        const side = v.radar.alive && e !== n ? (e < n ? 'east' : 'north') : k % 2 ? 'north' : 'east', count = Math.min(6, 3 + (k >> 1));
+        wave(side, count);
+        g.chat(D, `Armour leaving Sparrow for the ${side} shore. ${['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six'][count]} hulls going into the water.`);
+      } });
+      B.flow({ first: 105, every: 120, when: () => hangar.alive, send: () => {
+        g.spawn('gunship', CONCORD, hangar.pos.x, hangar.pos.z, 2, { tag: 'wave', goal: 'town', alt: 70 });
+        g.chat(D, 'Gunships lifting from Sparrow\'s hangar. They will be over the town in a minute.');
+      } });
+      // The Compact's assault: across from the east shore to Sparrow Beach and up to the gate.
+      B.flow({ first: 45, every: 130, when: () => hall.alive && g.alive('assault') < 7, send: (_, k) => {
+        g.spawn('tank', ALLY, P.east.x - 60, P.east.z + 60, k ? 3 : 5, { tag: 'assault', swim: true, spread: 30, goal: P.east, route: [P.beach, gate, S] });
+        g.chat(M_, k ? 'More of ours going across to Sparrow.' : 'Assault force is in the water for Sparrow Beach. Five crews. Its guns will be waiting for them.');
+      } });
+      // And the town's militia, to whichever shore is thinnest.
+      B.flow({ first: 115, every: 100, when: () => hall.alive && g.alive('guard') + g.alive('picket') < 9, send: () => {
+        const to = [P.east, P.north].filter((p) => p.side === ALLY).sort((a, b) => a.ally - b.ally)[0];
+        if (to) hold(g, ALLY, to, 2, 'picket', { from: { x: T.x, z: T.z - 60 } });
+        else g.spawn('tank', ALLY, T.x, T.z - 60, 2, { tag: 'guard', post: { x: T.x, z: T.z - 60, leash: 80 } });
+        g.chat(M_, to ? `Two more crews going out to the ${to.name.toLowerCase()}.` : 'Both shores are gone. Everything we have left is in the streets.');
+      } });
+      B.on = (ev, p) => {
+        if (p.id === 'town') { if (ev === 'attack') g.say(A, 'They are in the streets. Every shell that misses one of us hits somebody\'s home. Talon, we need you here.'); else if (ev === 'held') g.chat(A, 'The streets are clear. For now.'); }
+        else if (p.id === 'east' || p.id === 'north') {
+          if (ev === 'attack') g.chat(M_, `${p.name}: armour coming ashore. ${p.ally} of us against ${p.foe}.`);
+          else if (ev === 'lost') g.say(M_, `${p.name} is lost. They are on the road to town.`);
+          else if (ev === 'held') g.chat(M_, `${p.name} holding. That wave is broken.`);
+          else if (ev === 'taken') g.chat(M_, `${p.name} is ours again.`);
+        } else if (p.id === 'beach') {
+          if (ev === 'attack') g.chat(M_, 'Assault force is ashore at Sparrow Beach and under fire.');
+          else if (ev === 'taken') g.say(M_, 'Sparrow Beach is ours. Going up to the gate.');
+        } else if (p.id === 'sparrow' && ev === 'attack') g.say(M_, 'Assault force is at Sparrow\'s wire. Their bastion gun is taking us apart.');
+      };
+    },
+    onKill(g, u) {
+      const v = g.vars;
+      if (u === v.yard) g.say(A, 'Their landing yard is burning. No more armour is coming across. What is already ashore is all there is.');
+      else if (u === v.hangar) g.say(A, 'Hangar is down. Once these gunships are dealt with there will be no more.');
+      else if (u === v.radar) { g.site('sparrow').fx = { ...g.site('sparrow').fx, blind: true }; g.say(D, 'Their radar is gone. Sparrow\'s guns are firing blind, and it can no longer see which shore is weak.'); }
+      else if (u === v.gen) { g.site('sparrow').fx = { ...g.site('sparrow').fx, slow: true }; g.say(D, 'Generator is out. Their guns are being loaded by hand now.'); }
+      else if (u.tag === 'assault' && g.alive('assault') === 0) g.chat(M_, 'The assault force is gone. All of them.');
+      if (u.type === 'house') {
+        const left = g.homes(), N = v.homes;
+        for (const [f, line] of [[0.8, 'A fifth of the town is burning.'], [0.65, 'A third of Port Haven is gone. There will be nothing left to defend.']]) if (left === Math.floor(N * f)) g.say(A, line);
+      }
+    },
+    result(g) {
+      const v = g.vars, crews = g.world.count((u) => u.team === ALLY && u.def.ai === 'ground'), sent = crews + g.battle.lostU[ALLY];
+      const lines = [`Port Haven: ${g.homes()} of ${v.homes} homes standing.`, `Compact armour: ${crews} of ${sent} crews came home.`];
+      if (g.lost.own) lines.push(`${g.lost.own} of the lost homes fell to your own fire.`);
+      if (!v.hangar.alive) lines.push('Sparrow\'s hangar burned with its aircraft: fewer fighters will fly against the evacuation.');
+      if (!v.yard.alive) lines.push('Sparrow\'s landing yard burned: the Foundry will have less armour to call on.');
+      return { lines, save: { crews, sent, hangar: !v.hangar.alive, yard: !v.yard.alive } };
     },
     stages: [
       {
-        text: 'Stop the landing force before it reaches Port Haven',
+        text: 'Destroy Sparrow\'s headquarters. Keep Port Haven standing.',
         start(g) {
           g.say(A, 'Talon, Arlen. Press E to unfold and fly, E again to come down on your feet. Guns on the left button, the mortar on the right.');
-          g.say(A, 'Concord armour is on the beach east and west of town. They are walking in on people who are still in their beds.');
-          g.at(40, () => { g.spawn('gunship', CONCORD, 380, 1300, 2, { tag: 'landing', goal: 'town', alt: 70 }); g.say(D, 'Gunships off Sparrow, low over the strait. I see them.'); });
+          g.say(A, 'Concord armour is in the strait, swimming for both our shores. The pickets will hold what they can.');
+          g.at(26, () => g.say(D, 'Sparrow feeds all of this. Its landing yard sends the armour and its hangar the gunships. Burn either one and that tap is shut.'));
+          g.at(40, () => g.say(D, 'Or go straight for the headquarters and end it, if the town can last that long. Your call, Talon.'));
+          g.at(150, () => g.say(D, 'Flak hits what flies and their tanks hit what walks. Walls stop shells: on foot, keep a building between you and their guns.'));
+          g.at(200, () => g.say(V, 'Compact pilot. You are defending a tower that will be dead in ten years. I am offering your town a future. Stand down.'));
+          g.at(212, () => g.say(A, 'Do not answer her. She has made this speech to every town she emptied.'));
         },
-        marks: (g) => tagMarks(g, 'landing', 'ARMOUR'),
-        detail: (g) => `${g.alive('landing')} left`,
-        done: (g) => g.alive('landing') === 0 && g.stageT > 45,
-        fail: townFail,
-      },
-      {
-        text: 'Destroy Outpost Sparrow',
-        start(g) {
-          const s = g.site('sparrow');
-          g.say(A, 'The beach is ours again. Our tanks are landing below Sparrow now. Break its headquarters and its generator and they have nothing to hold.');
-          g.spawn('tank', ALLY, s.x - 60, s.z + 330, 6, { tag: 'push', goal: 'sparrow', spread: 70 });
-          g.at(30, () => g.say(D, 'Flak hits what flies and their tanks hit what walks. Pick your shape for the fight in front of you.'));
-          g.at(70, () => g.say(V, 'Compact pilot. You are defending a tower that will be dead in ten years. I am offering your town a future. Stand down.'));
-          g.at(82, () => g.say(A, 'Do not answer her. She has made this speech to every town she emptied.'));
-        },
-        marks: (g) => keyMarks(g, 'sparrow'),
-        detail: (g) => `${g.keyLeft('sparrow')} structures`,
-        done: (g) => g.keyLeft('sparrow') === 0,
+        marks: (g) => [...markUnits([g.vars.hq], 'HEADQUARTERS'), ...markUnits([g.vars.yard], 'YARD'), ...markUnits([g.vars.hangar], 'HANGAR'), ...markUnits([g.vars.radar], 'RADAR'), ...markUnits([g.vars.gen], 'GENERATOR'), ...tagMarks(g, 'wave', 'ARMOUR')],
+        detail: (g) => `Homes ${g.homes()} of ${g.vars.homes}`,
+        done: (g) => !g.vars.hq.alive,
         fail: townFail,
       },
     ],
@@ -92,8 +186,10 @@ export const MISSIONS = [
       'Clear the anti-aircraft guns before the airships arrive, keep the Concord fighters off them, and then finish the battery.',
     ],
     win: 'Both airships clear the strait. One of the nurses aboard radios a single word back to the harbour: "Through."',
+    carry: (P) => afterFirstLight(P, (f) => (f.hangar ? ['Sparrow\'s hangar burned with its aircraft: fewer fighters will come for the airships.'] : [])),
     setup(g) {
-      common(g); town(g, 'town');
+      common(g); town(g, 'town', { tanks: guards(g) });
+      g.vars.fewer = past(g, 'first-light')?.hangar ? 1 : 0;
       g.base('ridge', 2, { garrison: { fighter: 0 } });
       // The battery's own guns are the job: three flak and one missile battery.
       for (const u of g.world.find((q) => q.tag === 'ridge' && (q.type === 'flak' || q.type === 'sam'))) u.tag = 'aa';
@@ -117,8 +213,8 @@ export const MISSIONS = [
           const t = g.site('town');
           g.vars.ships = g.spawn('airship', ALLY, t.x - 200, t.z - 100, 2, { tag: 'evac', alt: 210, hp: 3600, spread: 260, goal: { x: -3050, z: 1500 }, yaw: -1.57 });
           g.say(A, 'Airships are up. Four hundred people between them. Stay close.');
-          g.at(25, () => { g.spawn('fighter', CONCORD, -1500, -900, 4, { tag: 'hunters', prey: 'evac', alt: 320, yaw: 0.3 }); g.say(D, 'Fighters from the north, going for the airships!'); });
-          g.at(80, () => g.spawn('fighter', CONCORD, -2900, -400, 3, { tag: 'hunters', prey: 'evac', alt: 300, yaw: 0.5 }));
+          g.at(25, () => { g.spawn('fighter', CONCORD, -1500, -900, 4 - g.vars.fewer, { tag: 'hunters', prey: 'evac', alt: 320, yaw: 0.3 }); g.say(D, 'Fighters from the north, going for the airships!'); });
+          g.at(80, () => g.spawn('fighter', CONCORD, -2900, -400, 3 - g.vars.fewer, { tag: 'hunters', prey: 'evac', alt: 300, yaw: 0.5 }));
         },
         marks: (g) => [...markUnits(g.units('evac'), 'PROTECT'), ...tagMarks(g, 'hunters', 'FIGHTER'), ...tagMarks(g, 'aa', 'GUN')],
         detail: (g) => `${g.alive('evac')} of 2 airships`,
@@ -147,10 +243,11 @@ export const MISSIONS = [
       'Compact armour is advancing on it from the ruins of Sparrow. The Foundry is guarded by Striders, walking gun platforms heavier than anything we own.',
       'Break the Foundry. And watch the sky to the north: the Marshal-Regent answers every loss by reaching for the town.',
     ],
+    carry: (P) => afterFirstLight(P, (f) => (f.yard ? ['Sparrow\'s landing yard burned: the Foundry has less armour to call on.'] : [])),
     win: 'The Foundry is slag. In its office the tank crews find the Harvest schedule. Our Anchor was not first on it. It was third.',
     setup(g) {
-      common(g, { wing: 3 }); town(g, 'town');
-      g.base('foundry', 3);
+      common(g, { wing: 3 }); town(g, 'town', { tanks: guards(g) });
+      g.base('foundry', 3, past(g, 'first-light')?.yard ? { garrison: { tank: 4 } } : {});
       const s = g.site('sparrow');
       g.spawn('flak', ALLY, s.x, s.z, 3, { tag: 'fwd', spread: 90 });
       g.world.prop('pad', s.x + 40, s.z + 20); g.world.pads.push({ x: s.x + 40, z: s.z + 20, r: 15 });

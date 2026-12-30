@@ -3,14 +3,17 @@
 import { TEAM, TYPES } from './units.js';
 import { heightAt } from '../world/height.js';
 import { rand } from '../util.js';
+import { Battle } from './battle.js';
 
 export class Mission {
-  constructor(def, region, world, player, hud) {
-    this.def = def; this.region = region; this.world = world; this.player = player; this.hud = hud;
+  // past: what earlier missions left behind (saved outcomes by mission id), for a campaign that remembers.
+  constructor(def, region, world, player, hud, past = {}) {
+    this.def = def; this.region = region; this.world = world; this.player = player; this.hud = hud; this.past = past;
+    this.battle = null; this.ruins = {};            // houses burnt out, by town: { 'region/site': Set of house numbers }
     this.stage = -1; this.stageT = 0; this.time = 0; this.timers = []; this.radio = []; this.radioT = 0;
     this.marks = []; this.markT = 0; this.state = 'play'; this.reason = ''; this.vars = {};
     this.objective = ''; this.detail = '';
-    this.lost = { town: 0 };
+    this.lost = { town: 0, own: 0 };
     world.onKill = (u, by) => this.killed(u, by);
   }
 
@@ -34,13 +37,20 @@ export class Mission {
     const out = [], air = TYPES[type].air, spread = o.spread ?? (air ? 90 : 24);
     for (let i = 0; i < n; i++) {
       let px = x + (n > 1 ? Math.sin(i * 2.4) * spread * Math.sqrt(i / n + 0.2) : 0), pz = z + (n > 1 ? Math.cos(i * 2.4) * spread * Math.sqrt(i / n + 0.2) : 0);
-      if (!air && !TYPES[type].structure) [px, pz] = this.land(px, pz);
+      if (!air && !TYPES[type].structure && !o.swim) [px, pz] = this.land(px, pz);
       const goal = typeof o.goal === 'string' ? this.site(o.goal) : o.goal;
       const yaw = o.yaw ?? (goal ? Math.atan2(goal.x - px, goal.z - pz) : 0);
       out.push(this.world.add(type, team, px, pz, { ...o, goal, yaw, alt: (o.alt ?? 240) + (air ? i * 14 : 0) }));
     }
     return out;
   }
+
+  // A battle over named places (see battle.js).
+  fight(posts) { return (this.battle = new Battle(this, posts)); }
+  // Homes still standing in the mission's town.
+  homes() { return this.world.count((u) => u.tag === 'town' && u.type === 'house'); }
+  // Radio chatter about the battle: dropped rather than queued when the net is already busy.
+  chat(who, text) { if (this.radio.length < 2) this.say(who, text); }
 
   say(who, text, hold = 0) { this.radio.push({ who, text, hold: hold || Math.max(3.2, text.length * 0.058) }); }
   at(sec, fn) { this.timers.push({ t: this.stageT + sec, fn, stage: this.stage }); }
@@ -69,10 +79,24 @@ export class Mission {
   }
 
   killed(u, by) {
-    if (u.tag === 'town' && u.def.structure) this.lost.town++;
     const p = this.player;
+    if (u.tag === 'town' && u.def.structure) {
+      this.lost.town++;
+      if (by === p) this.lost.own++;
+      if (u.idx !== undefined && u.site) { const k = this.region.id + '/' + u.site.id; (this.ruins[k] || (this.ruins[k] = new Set())).add(u.idx); }
+    }
+    if (this.battle && u.def.ai === 'ground') this.battle.lostU[u.team]++;
     if (by === p && u.team !== TEAM.ALLY) { p.kills++; p.score += u.def.score || 50; this.hud.kill(u); }
     this.def.onKill && this.def.onKill(this, u, by);
+  }
+
+  // What this mission leaves behind for the ones after it: which homes are gone, and whatever the
+  // mission itself records (def.result). `lines` are shown on the end screen.
+  outcome() {
+    const ruins = {};
+    for (const k in this.ruins) ruins[k] = [...this.ruins[k]];
+    const r = this.def.result ? this.def.result(this) : {};
+    return { lines: r.lines || [], save: { ruins, ...(r.save || {}) } };
   }
 
   update(dt) {
@@ -90,6 +114,7 @@ export class Mission {
       this.hud.radio(l.who, l.text, l.hold); this.radioT = l.hold + 0.5;
       this.world.audio.ui('radio');
     }
+    if (this.battle) this.battle.update(dt);
     const st = this.def.stages[this.stage];
     this.markT -= dt;
     if (this.markT <= 0) {

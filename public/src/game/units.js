@@ -109,7 +109,11 @@ export class Unit {
     if (this.mount) { this.mount.getWorldPosition(this.pos); this.vel.copy(this.parent.vel); if (def.ai) this.yaw = this.parent.yaw; }
     if (!def.ai || this.sleep) return;
     this.thinkT -= dt;
-    if (this.thinkT <= 0) { this.thinkT = rand(0.45, 0.8); this.target = this.world.acquire(this); }
+    if (this.thinkT <= 0) {
+      this.thinkT = rand(0.45, 0.8); this.target = this.world.acquire(this);
+      if (def.ai === 'ground') { const f = this.world.shots.fallingOn(this); if (f) this.flee = f; }
+      else if (def.ai === 'fighter') this.chaser = tailed(this);
+    }
     if (this.target && !this.target.alive) this.target = null;
     AI[def.ai](this, dt);
     this.sync();
@@ -132,7 +136,8 @@ function layOff(u, t, w) {
     // A machine on the ground is an easy mark standing still and a poor one on the move: the faster it
     // goes, the wider the shot falls and the worse its lead is judged.
     const gs = Math.hypot(t.vel.x, t.vel.z);
-    const k = t.isAir ? (w.aimErr ?? 0.012) * (0.4 + Math.hypot(t.vel.x, t.vel.y, t.vel.z) / 130) : (w.aimErrGround ?? 0.02) * (0.8 + Math.min(gs / 10, 2.5));
+    const blind = u.site && u.site.fx && u.site.fx.blind ? 2.2 : 1;      // the base's radar is gone
+    const k = blind * (t.isAir ? (w.aimErr ?? 0.012) * (0.4 + Math.hypot(t.vel.x, t.vel.y, t.vel.z) / 130) : (w.aimErrGround ?? 0.02) * (0.8 + Math.min(gs / 10, 2.5)));
     e.x = rand(-1, 1) * k; e.y = rand(-1, 1) * k * 0.7; e.z = rand(-1, 1) * k; e.lead = t.isAir ? rand(0.78, 1.12) : gs > 2 ? rand(0.5, 1.35) : 1;
   }
   return e;
@@ -165,7 +170,11 @@ function aimAndFire(u, dt, w, from = null) {
   if (u.fireT > 0 || dist > def.range || !u.aimed) return;
   if (missileHold(u, t, w)) { u.fireT = 0.8; return; }
   u.muzzlePos(_v, from || P.muzzle);
-  if (!clearLine(_v.x, _v.y, _v.z, t.pos.x, t.pos.y + t.cy, t.pos.z)) { u.fireT = 0.4; return; }
+  if (!clearLine(_v.x, _v.y, _v.z, t.pos.x, t.pos.y + t.cy, t.pos.z)) { u.fireT = 0.4; u.hillAt = u.world.time; return; }
+  // A building of its own side in the way: hold fire and look for a clear line. (The other side's
+  // buildings are shot through, which is how a town comes apart when it is fought over.)
+  const bl = def.ai === 'turret' ? null : u.world.blocker(_v.x, _v.y, _v.z, t.pos.x, t.pos.y + t.cy, t.pos.z, t);
+  if (bl && u.world.friendly(u.team, bl.team)) { u.fireT = 0.5; u.blockedAt = u.world.time; return; }
   const e = layOff(u, t, w);
   // The lead is misjudged along the target's path; the lay is off by a small angle.
   const ex = e.x + t.vel.x * lead * (e.lead - 1) / dist, ey2 = e.y + t.vel.y * lead * (e.lead - 1) / dist, ez = e.z + t.vel.z * lead * (e.lead - 1) / dist;
@@ -183,9 +192,28 @@ function shoot(u, w, from, dx, dy, dz, target) {
     u.burst++;
     if (u.burst >= w.burst) { u.burst = 0; u.fireT = w.pause * rand(0.8, 1.3); } else u.fireT = 1 / w.rate;
   } else u.fireT = (1 / w.rate) * rand(0.85, 1.25);
+  if (u.site && u.site.fx && u.site.fx.slow) u.fireT *= 2;                 // the base's generator is gone
 }
 
-function passable(x, z, y) { const h = heightAt(x, z); return h > 1.2 && Math.abs(h - y) < 9; }
+// Amphibious armour (swim) crosses water hull-down, slowly; everything else keeps to dry ground.
+const AFLOAT = -1.5;
+function passable(x, z, y, swim) { const h = heightAt(x, z); return swim ? h < 1.2 || Math.abs(h - y) < 9 : h > 1.2 && Math.abs(h - y) < 9; }
+
+// Is an enemy aircraft sitting behind this one with its nose on it? (The Talon, or a fighter hunting it.)
+function tailed(u) {
+  const W = u.world; let found = null;
+  const chk = (q) => {
+    if (!q.alive || !q.isAir || W.friendly(q.team, u.team)) return;
+    const dx = u.pos.x - q.pos.x, dy = u.pos.y - q.pos.y, dz = u.pos.z - q.pos.z, d = Math.hypot(dx, dy, dz);
+    if (d > 650 || d < 1) return;
+    const qs = q.vel.length() || 1, us = u.vel.length() || 1;
+    const nose = (q.vel.x * dx + q.vel.y * dy + q.vel.z * dz) / (qs * d), behind = (u.vel.x * dx + u.vel.y * dy + u.vel.z * dz) / (us * d);
+    if (nose > 0.9 && behind > 0.3) found = q;
+  };
+  if (W.player && W.player.alive && W.player.mode === 'jet') chk(W.player);
+  for (const q of W.units) if (q.def.ai === 'fighter' && q.target === u) chk(q);
+  return found;
+}
 
 // Drive a ground vehicle toward a point, steering round water and cliffs.
 function drive(u, tx, tz, dt, mul = 1) {
@@ -193,20 +221,26 @@ function drive(u, tx, tz, dt, mul = 1) {
   let want = Math.atan2(dx, dz);
   if (u.avoidT > 0) { u.avoidT -= dt; want = u.avoidYaw; }
   else if (d > 6) {
-    const px = u.pos.x + Math.sin(want) * 16, pz = u.pos.z + Math.cos(want) * 16;
-    if (!passable(px, pz, u.pos.y)) {
+    const px = u.pos.x + Math.sin(want) * 16, pz = u.pos.z + Math.cos(want) * 16, W = u.world;
+    // Water, a cliff or a building ahead: go round it.
+    const wall = W.inBlock(px, pz) || W.inBlock(u.pos.x + Math.sin(want) * 8, u.pos.z + Math.cos(want) * 8);
+    if (wall || !passable(px, pz, u.pos.y, u.swim)) {
       for (const off of [0.7, -0.7, 1.3, -1.3, 2.1, -2.1, 3.1]) {
-        const a = want + off;
-        if (passable(u.pos.x + Math.sin(a) * 16, u.pos.z + Math.cos(a) * 16, u.pos.y)) { u.avoidYaw = a; u.avoidT = 1.6; want = a; break; }
+        const a = want + off, qx = u.pos.x + Math.sin(a) * 16, qz = u.pos.z + Math.cos(a) * 16;
+        if (passable(qx, qz, u.pos.y, u.swim) && !W.inBlock(qx, qz) && !W.inBlock(u.pos.x + Math.sin(a) * 8, u.pos.z + Math.cos(a) * 8)) { u.avoidYaw = a; u.avoidT = wall ? 0.9 : 1.6; want = a; break; }
       }
     }
   }
   const err = wrapAngle(want - u.yaw);
   u.yaw += clamp(err, -def.turn * dt, def.turn * dt);
-  const ts = d < 5 ? 0 : def.speed * mul * (Math.abs(err) < 0.8 ? 1 : 0.2);
+  u.afloat = u.swim && heightAt(u.pos.x, u.pos.z) < AFLOAT + 0.4;
+  const ts = d < 5 ? 0 : def.speed * mul * (Math.abs(err) < 0.8 ? 1 : 0.2) * (u.afloat ? 0.65 : 1);
   u.speed = damp(u.speed, ts, 2, dt);
   const nx = u.pos.x + Math.sin(u.yaw) * u.speed * dt, nz = u.pos.z + Math.cos(u.yaw) * u.speed * dt;
-  if (heightAt(nx, nz) > 0.8) { u.pos.x = nx; u.pos.z = nz; } else u.speed = 0;
+  if (u.swim || heightAt(nx, nz) > 0.8) { u.pos.x = nx; u.pos.z = nz; } else u.speed = 0;
+  // Never inside a building: pushed out to its wall.
+  const b = u.world.inBlock(u.pos.x, u.pos.z, 2.5);
+  if (b) { const bx = u.pos.x - b.pos.x, bz = u.pos.z - b.pos.z, bl = Math.hypot(bx, bz) || 1, r = b.radius * 0.72 + 2.5; u.pos.x = b.pos.x + bx / bl * r; u.pos.z = b.pos.z + bz / bl * r; }
   u.vel.set(Math.sin(u.yaw) * u.speed, 0, Math.cos(u.yaw) * u.speed);
 }
 
@@ -219,6 +253,14 @@ function settle(u, dt) {
     return;
   }
   u.pos.y = heightAt(u.pos.x, u.pos.z);
+  if (u.swim && u.pos.y < AFLOAT) {
+    // Afloat: level, rocking a little, pushing a wake.
+    u.pos.y = AFLOAT + Math.sin(u.world.time * 1.7 + u.id) * 0.12;
+    u.pitch = damp(u.pitch, -0.05 + Math.sin(u.world.time * 1.3 + u.id) * 0.03, 3, dt); u.roll = damp(u.roll, Math.sin(u.world.time * 1.1 + u.id * 2) * 0.04, 3, dt);
+    u.wakeT = (u.wakeT || 0) - dt;
+    if (u.wakeT <= 0 && u.speed > 1.5) { u.wakeT = 0.45; u.world.fx.splash(u.pos.x - Math.sin(u.yaw) * 3, u.pos.z - Math.cos(u.yaw) * 3, 1.5); }
+    return;
+  }
   normalAt(u.pos.x, u.pos.z, _n);
   const s = Math.sin(u.yaw), c = Math.cos(u.yaw);
   u.pitch = damp(u.pitch, Math.asin(clamp(_n.x * s + _n.z * c, -0.7, 0.7)), 6, dt);
@@ -226,7 +268,7 @@ function settle(u, dt) {
 }
 
 // Steer a flying unit's velocity toward a point, keeping clear of the ground.
-function fly(u, gx, gy, gz, dt, speed) {
+function fly(u, gx, gy, gz, dt, speed, turn = u.def.turn) {
   const def = u.def;
   let sp = u.vel.length();
   if (sp < 1) { u.vel.set(Math.sin(u.yaw), 0, Math.cos(u.yaw)); sp = 1; }
@@ -250,7 +292,7 @@ function fly(u, gx, gy, gz, dt, speed) {
   const wl = Math.hypot(wx, wy, wz) || 1; wx /= wl; wy /= wl; wz /= wl;
   wy = clamp(wy, -0.6, 0.65);
   const ang = Math.acos(clamp(dx * wx + dy * wy + dz * wz, -1, 1));
-  const k = ang > 1e-4 ? Math.min(1, (def.turn * dt) / ang) : 1;
+  const k = ang > 1e-4 ? Math.min(1, (turn * dt) / ang) : 1;
   const oyaw = Math.atan2(dx, dz);
   dx += (wx - dx) * k; dy += (wy - dy) * k; dz += (wz - dz) * k;
   const l = Math.hypot(dx, dy, dz) || 1; dx /= l; dy /= l; dz /= l;
@@ -277,25 +319,38 @@ const AI = {
   },
 
   ground(u, dt) {
-    const def = u.def, t = u.target;
+    const def = u.def, t = u.target, W = u.world, now = W.time;
     let gx = u.pos.x, gz = u.pos.z, mul = 1;
-    if (t) {
+    // On a route (a wave crossing to its landing): keep to it until the enemy is close.
+    const march = u.goal && (!t || Math.hypot(t.pos.x - u.pos.x, t.pos.z - u.pos.z) > def.range * 0.8);
+    if (u.goal && Math.hypot(u.goal.x - u.pos.x, u.goal.z - u.pos.z) < 40) { u.goal = u.route && u.route.length ? u.route.shift() : null; if (!u.goal) u.home.copy(u.pos); }
+    if (u.flee && now < u.flee.until) {
+      // A shell or a bomb is coming down here: get out from under it, flat out.
+      let ax = u.pos.x - u.flee.x, az = u.pos.z - u.flee.z; const al = Math.hypot(ax, az);
+      if (al < 3) { ax = Math.sin(u.yaw); az = Math.cos(u.yaw); } else { ax /= al; az /= al; }      // right on top of it: straight ahead is quickest
+      gx = u.pos.x + ax * 40; gz = u.pos.z + az * 40; mul = 1.5;
+    } else if (march && u.goal) { gx = u.goal.x; gz = u.goal.z; }
+    else if (t) {
       const d = Math.hypot(t.pos.x - u.pos.x, t.pos.z - u.pos.z);
-      if (d > def.range * 0.72) { gx = t.pos.x; gz = t.pos.z; }
+      // Under the Talon's sights, hit a moment ago, or with a wall in the way: move, and keep moving.
+      const hot = now - (u.hurtAt ?? -9) < 3 || (W.player && W.player.aimUnit === u) || now - (u.blockedAt ?? -9) < 1.5;
+      // In range but with a hill in the way: close in until the gun can see.
+      if (d > def.range * 0.72 || now - (u.hillAt ?? -9) < 1.2) { gx = t.pos.x; gz = t.pos.z; }
       else if (d < def.range * 0.3 && !t.def.structure) { gx = u.pos.x * 2 - t.pos.x; gz = u.pos.z * 2 - t.pos.z; mul = 0.6; }
       else {
         // In range: creep sideways so the line does not stand still.
         u.stateT -= dt;
-        if (u.stateT <= 0) { u.stateT = rand(3, 7); u.orbit = randSign() * rand(0.4, 1); }
-        const a = Math.atan2(t.pos.x - u.pos.x, t.pos.z - u.pos.z) + 1.57 * Math.sign(u.orbit);
-        gx = u.pos.x + Math.sin(a) * 30; gz = u.pos.z + Math.cos(a) * 30; mul = 0.35 * Math.abs(u.orbit);
+        if (u.stateT <= 0) { u.stateT = hot ? rand(1.2, 2.6) : rand(3, 7); u.orbit = randSign() * rand(0.4, 1); }
+        const a = Math.atan2(t.pos.x - u.pos.x, t.pos.z - u.pos.z) + (hot ? 1.2 : 1.57) * Math.sign(u.orbit);
+        gx = u.pos.x + Math.sin(a) * 30; gz = u.pos.z + Math.cos(a) * 30; mul = hot ? 1 : 0.35 * Math.abs(u.orbit);
       }
-    } else if (u.goal) {
-      gx = u.goal.x; gz = u.goal.z;
-      if (Math.hypot(gx - u.pos.x, gz - u.pos.z) < 40) u.goal = u.world.nextGoal ? u.world.nextGoal(u) : null;
+      // Posted to hold a place: it fights from there and does not chase.
+      if (u.post) { const L = u.post.leash ?? 70, px = gx - u.post.x, pz = gz - u.post.z, pd = Math.hypot(px, pz); if (pd > L) { gx = u.post.x + px / pd * L; gz = u.post.z + pz / pd * L; } }
+    } else if (u.post && Math.hypot(u.post.x - u.pos.x, u.post.z - u.pos.z) > 28) {
+      gx = u.post.x; gz = u.post.z;
     } else {
       u.stateT -= dt;
-      if (u.stateT <= 0) { u.stateT = rand(5, 14); const a = rand(6.28), r = rand(15, 70); u.wx = u.home.x + Math.sin(a) * r; u.wz = u.home.z + Math.cos(a) * r; }
+      if (u.stateT <= 0) { u.stateT = rand(5, 14); const a = rand(6.28), r = u.post ? rand(4, 22) : rand(15, 70), h = u.post || u.home; u.wx = h.x + Math.sin(a) * r; u.wz = h.z + Math.cos(a) * r; }
       gx = u.wx ?? u.pos.x; gz = u.wz ?? u.pos.z; mul = 0.45;
     }
     drive(u, gx, gz, dt, mul);
@@ -305,10 +360,24 @@ const AI = {
   },
 
   fighter(u, dt) {
-    const def = u.def, t = u.target, w = WEAPONS[def.weapon];
+    const def = u.def, t = u.target, w = WEAPONS[def.weapon], now = u.world.time;
     u.stateT -= dt;
-    let gx, gy, gz, speed = def.speed;
-    if (t) {
+    let gx, gy, gz, speed = def.speed, turn = def.turn;
+    // Someone is on its tail, or it has just been hit: break hard and jink, then come back at them.
+    if (u.state !== 'evade' && now > (u.evadeOk || 0) && ((u.chaser && u.chaser.alive) || now - (u.hurtAt ?? -9) < 0.4)) {
+      u.state = 'evade'; u.stateT = rand(2.2, 3.6); u.jinkT = 0; u.evadeOk = now + u.stateT + rand(2.5, 5);
+      if (u.chaser && u.chaser.alive) u.target = u.chaser;
+    }
+    if (u.state === 'evade') {
+      u.jinkT -= dt;
+      if (u.jinkT <= 0) {
+        u.jinkT = rand(0.9, 1.6);
+        const a = u.yaw + randSign() * rand(1.2, 2.4), floor = Math.max(heightAt(u.pos.x, u.pos.z), 0) + 90;
+        u.bx = u.pos.x + Math.sin(a) * 600; u.bz = u.pos.z + Math.cos(a) * 600; u.by = clamp(u.pos.y + rand(-240, 280), floor, 1000);
+      }
+      gx = u.bx; gy = u.by; gz = u.bz; speed *= 1.2; turn *= 1.6;
+      if (u.stateT <= 0) u.state = 'attack';
+    } else if (t) {
       const tx = t.pos.x - u.pos.x, ty = t.pos.y + t.cy - u.pos.y, tz = t.pos.z - u.pos.z, d = Math.hypot(tx, ty, tz);
       if (u.state === 'break') {
         gx = u.bx; gy = u.by; gz = u.bz;
@@ -345,16 +414,20 @@ const AI = {
       gy = Math.max(heightAt(gx, gz), 0) + 260 + Math.sin(u.orbit * 2.3) * 60;
       speed *= 0.82;
     }
-    fly(u, gx, gy, gz, dt, speed);
+    fly(u, gx, gy, gz, dt, speed, turn);
   },
 
   gunship(u, dt) {
     const def = u.def, t = u.target;
     let gx, gz, gy, face;
     if (t) {
-      u.orbit += dt * 0.22;
-      gx = t.pos.x + Math.sin(u.orbit) * 210; gz = t.pos.z + Math.cos(u.orbit) * 210;
-      gy = Math.max(heightAt(gx, gz), heightAt(u.pos.x, u.pos.z), t.pos.y, 0) + 62;
+      // Hit: it reverses its circle and changes height, so the next burst goes where it was.
+      const now = u.world.time;
+      if (now - (u.hurtAt ?? -9) < 0.3 && now > (u.jinkOk || 0)) { u.jinkOk = now + 2.5; u.dir = -(u.dir || 1); u.lift = rand(-22, 40); u.wide = rand(170, 290); }
+      u.orbit += dt * 0.22 * (u.dir || 1);
+      const R = u.wide || 210;
+      gx = t.pos.x + Math.sin(u.orbit) * R; gz = t.pos.z + Math.cos(u.orbit) * R;
+      gy = Math.max(heightAt(gx, gz), heightAt(u.pos.x, u.pos.z), t.pos.y, 0) + 62 + (u.lift || 0);
       face = Math.atan2(t.pos.x - u.pos.x, t.pos.z - u.pos.z);
     } else {
       u.orbit += dt * 0.1;
