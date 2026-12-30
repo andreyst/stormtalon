@@ -47,7 +47,9 @@ jobs:
         uses: actions/deploy-pages@v4
         continue-on-error: true
         with:
-          artifact_name: ${{ inputs.fail_first && 'not-uploaded' || env.SITE }}
+          # To test the retries, tick fail_first when running by hand, or push a commit whose
+          # message contains [test-deploy-retry]: the first attempt then looks for the wrong name.
+          artifact_name: ${{ (inputs.fail_first || contains(github.event.head_commit.message, '[test-deploy-retry]')) && 'not-uploaded' || env.SITE }}
       - if: steps.first.outcome == 'failure'
         run: sleep 10
       - id: second
