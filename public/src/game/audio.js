@@ -1,8 +1,11 @@
-// All sound is synthesised with WebAudio: there are no audio files to download.
+// Sound. Guns, explosions, footfalls, engines and the score are recordings (assets/sounds, made by
+// tools/sound-gen.mjs and sound-build.mjs) loaded after the game has started; until one has arrived,
+// or if it never does, the same sound is synthesised here from a few layers (a thump, a body of
+// filtered noise, a crack, a tail), so the game is never silent and never waits for a download.
 //
-// Every sound is built from a few layers (a thump, a body of filtered noise, a crack, a tail), sent
-// through a filter that dulls it with distance, placed left or right, and fed to a reverb that
-// stands in for the open air and the hills. A sound far away is quieter, duller, later and wetter.
+// Either way a sound is sent through a filter that dulls it with distance, placed left or right, and
+// fed to a reverb that stands in for the open air and the hills: far away is quieter, duller, later
+// and wetter.
 import { clamp, store } from '../util.js';
 
 const rnd = (a, b) => a + Math.random() * (b - a);
@@ -14,6 +17,12 @@ const BELLS = [293.66, 349.23, 392, 440, 523.25, 587.33];
 const STEP = 60 / 92 / 4;                       // one sixteenth note, seconds
 const DRUM = [1, 0, 0, 0.6, 0, 0, 0.8, 0, 1, 0, 0.6, 0, 0, 0.8, 0, 0.5];
 
+// How loud each recording plays (they are all stored at full level). `under`: how much of the
+// synthesised engine stays beneath the recorded one.
+const G = { gun: 0.8, mortar: 0.9, tank: 1.3, boom: 1, impact: 0.6, shield: 0.6, armour: 1, step: 0.9, slam: 0.7, leap: 0.9, morph: 0.2, jet: 0.5, burner: 0.45, wind: 0.5, hum: 0.3, jets: 0.7, under: 0.35, music: 0.3 };
+// The recording that stands for each kind of shot: name, level, pitch.
+const RECORDED = { gun: ['mg', 0.9, 1], gun2: ['mg', 0.9, 1.18], flak: ['flak', 1, 1], missile: ['missile', 0.55, 1], rocket: ['missile', 0.45, 1.25], drop: ['drop', 0.35, 1] };
+
 export class Audio {
   constructor() {
     this.ctx = null; this.pos = { x: 0, y: 0, z: 0 }; this.yaw = 0; this.last = {};
@@ -21,6 +30,7 @@ export class Audio {
     this.musicOn = store.get('st.music') !== '0';
     this.t0 = 0;                                 // added to every start time (used when rendering offline)
     this.jet = false; this.shield = true; this.heat = 0; this.voices = 0;
+    this.smp = {}; this.lastTake = {}; this.rec = null; this.tracks = null;      // recordings: one-off takes, engine loops, music
   }
 
   // Browsers only allow sound after a click or key press. `given`: a context to use (an offline one, for tests).
@@ -59,10 +69,79 @@ export class Audio {
     const mv = ctx.createGain(); mv.gain.value = 0.5; this.mus.connect(mv); mv.connect(this.verb);
     this.padF = ctx.createBiquadFilter(); this.padF.type = 'lowpass'; this.padF.frequency.value = 850; this.padF.Q.value = 0.4; this.padF.connect(this.mus);
     this.beat = 0; this.nextT = 0;
+    // Recorded music goes straight to the output: it brings its own room with it.
+    this.trk = ctx.createGain(); this.trk.gain.value = this.musicOn ? 1 : 0; this.trk.connect(this.master);
+    if (!given) this.load();
+  }
+
+  // ---- Recordings -------------------------------------------------------------------------------
+
+  // Fetches the recorded sounds: one-off takes first, then the engine loops, then the music.
+  async load(base = 'assets/sounds/') {
+    const ctx = this.ctx; this.base = base;
+    let index; try { index = await (await fetch(base + 'index.json')).json(); } catch { return; }
+    const ids = Object.keys(index);
+    // Where a take really starts: a decoded MP3 has a few milliseconds of nothing in front of it.
+    const lead = (buf) => { const d = buf.getChannelData(0); let i = 0; while (i < d.length && Math.abs(d[i]) < 0.02) i++; return Math.max(0, i / buf.sampleRate - 0.001); };
+    await Promise.all(ids.filter((id) => index[id].n).map(async (id) => {
+      try { const list = []; for (let k = 1; k <= index[id].n; k++) { const buf = await this.grab(`${id}_${k}`); list.push({ buf, off: lead(buf) }); } this.smp[id] = list; } catch { /* synthesised instead */ }
+    }));
+    try {
+      const loops = ids.filter((id) => index[id].loop), bufs = await Promise.all(loops.map((id) => this.grab(id)));
+      loops.forEach((id, i) => { this.smp[id] = [{ buf: this.circle(bufs[i]), off: 0 }]; });
+      this.loops();
+    } catch { /* synthesised instead */ }
+    this.hasMusic = ids.filter((id) => index[id].music);
+    if (this.musicOn) await this.loadMusic();
+  }
+
+  async grab(name) {
+    const r = await fetch(this.base + name + '.mp3'); if (!r.ok) throw new Error(name);
+    const raw = await r.arrayBuffer();
+    return new Promise((ok, no) => this.ctx.decodeAudioData(raw, ok, no));
+  }
+
+  // The two scores (quiet and battle) are large, so they are only fetched if music is on.
+  async loadMusic() {
+    if (this.tracks || this.fetching || !this.hasMusic || this.hasMusic.length < 2) return;
+    this.fetching = true;
+    try {
+      const bufs = await Promise.all(['calm', 'battle'].map((id) => this.grab(id)));
+      this.tracks = bufs.map((buf) => { const g = this.ctx.createGain(); g.gain.value = 0; g.connect(this.trk); return { buf, g, next: 0 }; });
+    } catch { /* the synthesised score plays on */ }
+    this.fetching = false;
+  }
+
+  // Joins a steady recording into a circle: its last moments are folded over its first, so that it
+  // can repeat for ever without a seam.
+  circle(buf, fold = 0.4, cut = 0.08) {
+    const sr = buf.sampleRate, c = Math.floor(cut * sr), x = Math.floor(fold * sr), n = buf.length - 2 * c - x;
+    const out = this.ctx.createBuffer(buf.numberOfChannels, n, sr);
+    for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+      const src = buf.getChannelData(ch), d = out.getChannelData(ch);
+      for (let i = 0; i < n; i++) d[i] = src[c + i];
+      for (let i = 0; i < x; i++) { const k = i / x * Math.PI / 2; d[i] = src[c + n + i] * Math.cos(k) + src[c + i] * Math.sin(k); }
+    }
+    return out;
+  }
+
+  // Plays one of the recorded takes of `name` into a bus, never the same one twice running and never
+  // at quite the same pitch. false when there is no recording (the caller then synthesises the sound).
+  take(bus, name, gain = 1, rate = 1, at = 0) {
+    const list = this.smp[name]; if (!list || !list.length) return false;
+    let i = Math.floor(Math.random() * list.length); if (list.length > 1 && i === this.lastTake[name]) i = (i + 1) % list.length; this.lastTake[name] = i;
+    const s = this.ctx.createBufferSource(), g = this.ctx.createGain();
+    s.buffer = list[i].buf; s.playbackRate.value = rate * rnd(0.95, 1.06); g.gain.value = gain;
+    s.connect(g); g.connect(bus); s.start(bus.t + at, list[i].off);
+    return true;
   }
 
   setVolume(v) { this.volume = v; store.set('st.vol', v); if (this.master) this.master.gain.value = v; }
-  setMusic(on) { this.musicOn = on; store.set('st.music', on ? '1' : '0'); if (this.mus) this.mus.gain.setTargetAtTime(on ? 0.5 : 0, this.ctx.currentTime, 0.3); }
+  setMusic(on) {
+    this.musicOn = on; store.set('st.music', on ? '1' : '0'); if (!this.mus) return;
+    this.mus.gain.setTargetAtTime(on ? 0.5 : 0, this.ctx.currentTime, 0.3); this.trk.gain.setTargetAtTime(on ? 1 : 0, this.ctx.currentTime, 0.3);
+    if (on) this.loadMusic();
+  }
   suspend(on) { if (this.ctx && this.ctx.suspend) on ? this.ctx.suspend() : this.ctx.resume(); }
   listen(p, yaw) { this.pos = p; this.yaw = yaw; }
   now() { return this.ctx.currentTime + this.t0; }
@@ -125,7 +204,8 @@ export class Audio {
     if (!pl || this.limit(kind + (own ? 'o' : ''), own ? 0.03 : 0.07)) return;
     const k = rnd(0.94, 1.07);                   // no two shots quite alike
     if (own && kind === 'gun') {
-      const b = this.bus(pl, 0.55, 0.4);
+      const b = this.bus(pl, 0.55, 0.6);
+      if (this.take(b, this.jet ? 'pulse' : 'gun', G.gun)) return;
       if (this.jet) {
         // Pulse guns: a bright, hard zap.
         this.tone(b, { dur: 0.085, gain: 0.3, f0: 2300 * k, f1: 330, type: 'sawtooth' });
@@ -141,6 +221,8 @@ export class Audio {
       return;
     }
     const b = this.bus(pl, own ? 0.8 : 0.5, big ? 1.4 : 0.8);
+    const rec = kind === 'cannon' ? (own ? ['mortar', G.mortar, 1] : ['tank', G.tank, 1]) : RECORDED[kind];
+    if (rec && this.take(b, rec[0], rec[1], rec[2])) return;
     switch (kind) {
       case 'gun': case 'gun2':
         this.noise(b, { dur: 0.012, gain: 0.6, f0: 3800, type: 'highpass' });
@@ -195,6 +277,12 @@ export class Audio {
     const pl = this.place(x, y, z, 260 + size * 24, false);
     if (!pl || this.limit('boom', 0.045)) return;
     const k = clamp(size / 12, 0.35, 2.6), near = clamp(1.2 - pl.delay * 2.2, 0, 1), b = this.bus(pl, 0.85, 3);
+    // A shell burst for the small ones, a vehicle going up for the big; smaller is pitched higher.
+    if (k > 0.95 && this.smp.blast ? this.take(b, 'blast', G.boom * clamp(0.35 + k * 0.15, 0.5, 0.75), clamp(1.35 - k * 0.2, 0.8, 1.15)) : this.take(b, 'boom', G.boom * clamp(0.75 + k * 0.5, 0.9, 1.3), clamp(1.3 - k * 0.3, 0.85, 1.25))) {
+      // The big recording is nearly all weight: its crack and tearing middle are added, so it carries on a small speaker.
+      if (k > 0.95 && this.smp.blast) { this.noise(b, { dur: 0.03, gain: 0.8 * near + 0.001, f0: 2200, type: 'highpass' }); this.noise(b, { dur: 0.55, gain: 0.45, f0: 2400, f1: 260, type: 'bandpass', q: 0.6, grit: true }); }
+      return;
+    }
     this.noise(b, { dur: 0.03, gain: 0.9 * near + 0.001, f0: 2200, type: 'highpass' });                         // the crack
     this.noise(b, { dur: 0.5 + k * 0.7, gain: 1, f0: (1500 + 700 / k) * rnd(0.85, 1.15), f1: 55, grit: true });      // the body
     this.tone(b, { dur: 0.45 + k * 0.5, gain: 1, f0: 82 / Math.sqrt(k) + 26, f1: 22 });                          // the thump
@@ -208,7 +296,13 @@ export class Audio {
     const pl = this.place(x, y, z, 200, self);
     if (!pl || this.limit('hit' + self, 0.05)) return;
     const b = this.bus(self ? HERE : { ...HERE, v: 0.5 }, 1, 0.5);
-    if (!self) { this.tone(b, { dur: 0.045, gain: 0.2, f0: 2150, f1: 1750, type: 'triangle' }); this.tone(b, { dur: 0.03, gain: 0.1, f0: 3350 }); return; }
+    if (!self) {
+      // The pilot's own shot landing: a tick in the headset that says so, and the strike itself where it happened.
+      this.tone(b, { dur: 0.045, gain: 0.2, f0: 2150, f1: 1750, type: 'triangle' }); this.tone(b, { dur: 0.03, gain: 0.1, f0: 3350 });
+      if (this.smp.impact) this.take(this.bus(pl, 0.5, 0.5), 'impact', G.impact);
+      return;
+    }
+    if (this.take(b, this.shield ? 'shield' : 'armour', this.shield ? G.shield : G.armour)) return;
     if (this.shield) {
       this.noise(b, { dur: 0.13, gain: 0.5, f0: 3600, f1: 1500, type: 'bandpass', q: 3 });
       this.tone(b, { dur: 0.12, gain: 0.18, f0: 880, f1: 420, type: 'sawtooth' });
@@ -225,6 +319,11 @@ export class Audio {
     const pl = this.place(x, y, z, 90 * size, false);
     if (!pl || this.limit('step', 0.06)) return;
     const b = this.bus(pl, Math.min(1.4, 0.6 + size * 0.25), 0.8), k = rnd(0.92, 1.08);
+    if (size >= 2 ? this.take(b, 'slam', G.slam) : this.take(b, 'step', G.step, 1 / Math.pow(size, 0.35))) {
+      // The recording is the foot on the stone; the weight coming down behind it is added here.
+      if (size < 2) { this.tone(b, { dur: 0.24, gain: 0.55, f0: 78 * k, f1: 30 }); this.tone(b, { dur: 0.13, gain: 0.4, f0: 190 * k, f1: 75, type: 'triangle' }); }
+      return;
+    }
     this.tone(b, { dur: 0.26, gain: 0.8, f0: 78 * k, f1: 30 });
     this.tone(b, { dur: 0.14, gain: 0.5, f0: 190 * k, f1: 75, type: 'triangle' });                   // the same thud, where a small speaker can play it
     this.noise(b, { dur: 0.18, gain: 0.75, f0: 950 * k, f1: 180, grit: true });
@@ -236,6 +335,7 @@ export class Audio {
   leap() {
     if (!this.ctx) return;
     const b = this.bus(HERE, 0.8, 1);
+    if (this.take(b, 'leap', G.leap)) return;
     this.noise(b, { dur: 0.55, gain: 0.7, f0: 2600, f1: 380, type: 'bandpass', q: 0.6, attack: 0.012 });
     this.noise(b, { dur: 0.6, gain: 0.7, f0: 420, f1: 90, brown: true, grit: true });
     this.tone(b, { dur: 0.3, gain: 0.6, f0: 130, f1: 48 });
@@ -248,6 +348,7 @@ export class Audio {
       case 'deny': this.tone(b, { dur: 0.09, gain: 0.2, f0: 150, type: 'square' }); this.tone(b, { dur: 0.12, gain: 0.2, f0: 118, type: 'square', at: 0.1 }); break;
       case 'morph':
         // Changing shape: servos winding, plates locking home.
+        if (this.take(b, 'morph', G.morph)) break;
         this.tone(b, { dur: 0.6, gain: 0.16, f0: 85, f1: 330, type: 'sawtooth', attack: 0.08 });
         this.noise(b, { dur: 0.6, gain: 0.25, f0: 500, f1: 2800, type: 'bandpass', q: 1.2, attack: 0.15 });
         for (const at of [0.12, 0.42, 0.62]) { this.noise(b, { dur: 0.045, gain: 0.5, f0: 1700, type: 'bandpass', q: 4, at }); this.tone(b, { dur: 0.08, gain: 0.4, f0: 140, f1: 70, at }); }
@@ -298,23 +399,43 @@ export class Audio {
     E.b1 = osc('sawtooth', 130, E.bf);
   }
 
+  // The recorded engine loops, once all five have arrived: each plays all the time and is turned up and down.
+  loops() {
+    const R = {};
+    for (const id of ['jet', 'burner', 'hum', 'jets', 'wind']) {
+      const take = this.smp[id] && this.smp[id][0]; if (!take) return;
+      const s = this.ctx.createBufferSource(), g = this.ctx.createGain(); s.buffer = take.buf; s.loop = true; g.gain.value = 0;
+      s.connect(g); g.connect(this.master); s.start(0, Math.random() * take.buf.duration);
+      R[id] = { s, g };
+    }
+    this.rec = R;
+  }
+
   // jet: flying; speed in m/s; boost: afterburner; thrust: jump jets firing.
   engine(jet, speed, boost, thrust, alive) {
     const E = this.eng; if (!E) return;
     this.jet = jet;
-    const t = this.now(), k = 0.09, on = alive ? 1 : 0, set = (p, v) => p.setTargetAtTime(v, t, k);
+    // With the recordings playing, the synthesised layers stay underneath: they are what moves with the throttle.
+    const R = this.rec, t = this.now(), k = 0.09, on = alive ? 1 : 0, syn = on * (R ? G.under : 1), set = (p, v) => p.setTargetAtTime(v, t, k);
     const s = clamp(speed / 200, 0, 1.2);
+    if (R) {
+      set(R.jet.s.playbackRate, 0.8 + s * 0.35 + (boost ? 0.1 : 0)); set(R.jet.g.gain, on * (jet ? G.jet * (0.45 + s * 0.55) : 0));
+      set(R.burner.g.gain, on * (jet && boost ? G.burner : 0));
+      set(R.wind.s.playbackRate, 0.75 + s * 0.45); set(R.wind.g.gain, on * (jet ? G.wind * s * s : 0));
+      set(R.hum.s.playbackRate, 0.92 + Math.min(0.3, speed * 0.012)); set(R.hum.g.gain, on * (jet ? 0 : G.hum * (0.6 + Math.min(0.4, speed * 0.018))));
+      set(R.jets.g.gain, on * (!jet && thrust ? G.jets : 0));
+    }
     set(E.roar.f.frequency, jet ? 280 + speed * 4.2 + (boost ? 500 : 0) : 150);
-    set(E.roar.g.gain, on * (jet ? 0.11 + s * 0.12 + (boost ? 0.1 : 0) : 0.012));
+    set(E.roar.g.gain, syn * (jet ? 0.11 + s * 0.12 + (boost ? 0.1 : 0) : 0.012));
     set(E.wind.f.frequency, 900 + speed * 11);
-    set(E.wind.g.gain, on * (jet ? s * s * 0.06 : Math.min(0.03, speed * 0.0007)));
-    set(E.burn.g.gain, on * (jet && boost ? 0.3 : 0)); set(E.crackle.gain, jet && boost ? 0.16 : 0);
+    set(E.wind.g.gain, syn * (jet ? s * s * 0.06 : Math.min(0.03, speed * 0.0007)));
+    set(E.burn.g.gain, syn * (jet && boost ? 0.3 : 0)); set(E.crackle.gain, jet && boost ? 0.16 * syn : 0);
     const wf = jet ? 700 + speed * 6.5 + (boost ? 350 : 0) : 300;
     set(E.w1.frequency, wf); set(E.w2.frequency, wf * 1.013 + 3); set(E.wf.frequency, wf * 1.5);
-    set(E.wg.gain, on * (jet ? 0.014 + s * 0.012 : 0));
+    set(E.wg.gain, syn * (jet ? 0.014 + s * 0.012 : 0));
     set(E.h1.frequency, 46 + speed * 0.9); set(E.h2.frequency, 69.4 + speed * 1.35);
-    set(E.hg.gain, on * (jet ? 0 : 0.03 + Math.min(0.035, speed * 0.002)));
-    set(E.jump.f.frequency, thrust ? 1100 : 500); set(E.jump.g.gain, on * (!jet && thrust ? 0.2 : 0));
+    set(E.hg.gain, on * (R ? 0.8 : 1) * (jet ? 0 : 0.03 + Math.min(0.035, speed * 0.002)));      // the recorded hum is very deep: most of the synthesised one stays
+    set(E.jump.f.frequency, thrust ? 1100 : 500); set(E.jump.g.gain, syn * (!jet && thrust ? 0.2 : 0));
   }
 
   // Once a frame: the nearest aircraft's engine, how hot the fight is, and the score.
@@ -350,7 +471,8 @@ export class Audio {
   // `until`: schedule this far ahead (the offline test renders a long stretch in one go).
   score(until = 0.3) {
     const now = this.now();
-    if (!this.musicOn) { this.nextT = 0; return; }
+    if (!this.musicOn) { this.nextT = 0; if (this.tracks) for (const tr of this.tracks) tr.next = 0; return; }
+    if (this.tracks) { this.play(now, until); return; }
     if (this.nextT < now) this.nextT = now + 0.1;
     while (this.nextT < now + until) {
       const t = this.nextT, n = this.beat++, s = n % 16, bar = Math.floor(n / 16), chord = CHORDS[Math.floor(bar / 4) % CHORDS.length], h = this.heat;
@@ -364,6 +486,22 @@ export class Audio {
       this.nextT += STEP;
     }
     this.padF.frequency.setTargetAtTime(800 + this.heat * 700, now, 0.5);
+  }
+
+  // The recorded score: a quiet piece and a battle piece, both always running, mixed by how hot the
+  // fight is. Each repeats by starting again a few seconds before it ends, one fading over the other.
+  play(now, until) {
+    const X = 3, h = clamp((this.heat - 0.12) / 0.4, 0, 1) * Math.PI / 2;
+    this.tracks.forEach((tr, i) => {
+      if (tr.next < now - 1) tr.next = now + 0.05;
+      while (tr.next < now + until + 0.5) {
+        const s = this.ctx.createBufferSource(), e = this.ctx.createGain(), t = tr.next, d = tr.buf.duration;
+        s.buffer = tr.buf;
+        e.gain.setValueAtTime(0.0001, t); e.gain.linearRampToValueAtTime(1, t + X); e.gain.setValueAtTime(1, t + d - X); e.gain.linearRampToValueAtTime(0.0001, t + d);
+        s.connect(e); e.connect(tr.g); s.start(t); tr.next = t + d - X;
+      }
+      tr.g.gain.setTargetAtTime(G.music * (i ? 0.85 * Math.sin(h) : 1.3 * Math.cos(h)), now, 1.5);
+    });
   }
 
   pad(chord, t, dur) {

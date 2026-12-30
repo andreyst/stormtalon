@@ -1,6 +1,7 @@
 // Sound check without ears: renders every sound the game makes through the real audio code into an
 // offline buffer, prints how loud and how bright each is, and writes a spectrogram and a WAV.
-//   node tools/sound-test.mjs [out-dir] [--chrome /path/to/chrome]
+//   node tools/sound-test.mjs [out-dir] [--synth] [--chrome /path/to/chrome]
+// --synth: leave the recordings out, to hear (and measure) what the game falls back on without them.
 // Columns: peak (1.0 = full scale; the game's own limiter sits after this), rms, where the energy sits
 // (centroid, Hz), how much of it is below 150 Hz, and how long until it has died away.
 import { chromium } from 'playwright-core';
@@ -12,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), 'public');
 const args = process.argv.slice(2), outDir = args[0] && !args[0].startsWith('--') ? args[0] : '.';
 const opt = (k, d) => { const i = args.indexOf('--' + k); return i >= 0 ? args[i + 1] : d; };
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json' };
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.mp3': 'audio/mpeg' };
 const server = http.createServer((req, res) => {
   const p = path.normalize(decodeURIComponent(req.url.split('?')[0]));
   if (p === '/blank') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<!doctype html><canvas id="c"></canvas>'); return; }
@@ -28,7 +29,7 @@ page.on('pageerror', (e) => console.log('[pageerror]', e.message));
 page.on('console', (m) => { if (m.type() === 'error') console.log('[error]', m.text()); });
 await page.goto(`http://127.0.0.1:${server.address().port}/blank`);
 
-const res = await page.evaluate(async () => {
+const res = await page.evaluate(async (synth) => {
   const { Audio } = await import('/src/game/audio.js');
   const SR = 44100, SLOT = 2.6;
   const far = (d) => [0, 0, d];
@@ -50,6 +51,7 @@ const res = await page.evaluate(async () => {
     ['hit on armour', (a) => { a.shield = false; a.hit(0, 0, 0, true); a.shield = true; }],
     ['own shot lands', (a) => a.hit(0, 0, 80, false)],
     ['footsteps x3', (a) => { for (let i = 0; i < 3; i++) { a.t0 += 0.35; a.step(0, 0, 3, 1); } }],
+    ['hard landing', (a) => a.step(0, 0, 0, 3)],
     ['leap', (a) => a.leap()],
     ['transform', (a) => a.ui('morph')],
     ['radio', (a) => a.ui('radio')],
@@ -60,13 +62,14 @@ const res = await page.evaluate(async () => {
   const MUS = 24, total = sounds.length * SLOT + engines.length * ENG + MUS * 2 + 1;
   const ctx = new OfflineAudioContext(2, Math.ceil(total * SR), SR);
   const a = new Audio(); a.volume = 0.8; a.musicOn = true; a.start(ctx);
-  a.mus.gain.value = 0;                                   // music only in its own section
+  if (!synth) await a.load('/assets/sounds/');
+  a.mus.gain.value = 0; a.trk.gain.value = 0;                                   // music only in its own section
   const marks = [];
   let t = 0.1;
   for (const [name, fn] of sounds) { a.t0 = t; fn(a); marks.push([name, t, SLOT]); t += SLOT; }
   for (const [name, e] of engines) { a.t0 = t; a.engine(...e, true); marks.push([name, t, ENG]); t += ENG; }
   a.t0 = t; a.engine(false, 0, false, false, false);
-  a.mus.gain.setValueAtTime(0.5, t + 0.3);
+  a.mus.gain.setValueAtTime(0.5, t + 0.3); a.trk.gain.setValueAtTime(1, t + 0.3);
   for (const [name, heat] of [['music, quiet', 0], ['music, under fire', 0.9]]) { a.t0 = t + 0.3; a.heat = heat; a.nextT = 0; a.score(MUS - 0.6); marks.push([name, t, MUS]); t += MUS; }
   const buf = await ctx.startRendering(), L = buf.getChannelData(0), R = buf.getChannelData(1);
 
@@ -115,12 +118,13 @@ const res = await page.evaluate(async () => {
   dv.setUint32(24, SR, true); dv.setUint32(28, SR * 4, true); dv.setUint16(32, 4, true); dv.setUint16(34, 16, true); str(36, 'data'); dv.setUint32(40, n * 4, true);
   for (let i = 0; i < n; i++) { dv.setInt16(44 + i * 4, Math.max(-1, Math.min(1, L[i])) * 32767, true); dv.setInt16(46 + i * 4, Math.max(-1, Math.min(1, R[i])) * 32767, true); }
   let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-  return { rows, png: c.toDataURL('image/png'), wav: btoa(bin), seconds: +(n / SR).toFixed(1) };
-});
+  return { rows, png: c.toDataURL('image/png'), wav: btoa(bin), seconds: +(n / SR).toFixed(1), recorded: Object.keys(a.smp).sort(), loops: !!a.rec, tracks: !!a.tracks };
+}, args.includes('--synth'));
 fs.mkdirSync(outDir, { recursive: true });
 fs.writeFileSync(path.join(outDir, 'sounds.png'), Buffer.from(res.png.split(',')[1], 'base64'));
 fs.writeFileSync(path.join(outDir, 'sounds.wav'), Buffer.from(res.wav, 'base64'));
 console.log('sound'.padEnd(26), 'peak'.padStart(6), 'rms'.padStart(7), 'centroid'.padStart(9), 'low'.padStart(5), 'tail'.padStart(6));
 for (const r of res.rows) console.log(r.name.padEnd(26), String(r.peak).padStart(6), String(r.rms).padStart(7), String(r.centroid).padStart(9), String(r.low).padStart(5), String(r.tail).padStart(6));
+console.log(`recorded: ${res.recorded.join(' ') || 'none'}; engine loops ${res.loops ? 'on' : 'off'}; recorded score ${res.tracks ? 'on' : 'off'}`);
 console.log(`${res.seconds} s rendered: ${path.join(outDir, 'sounds.wav')}, ${path.join(outDir, 'sounds.png')}`);
 await browser.close(); server.close();

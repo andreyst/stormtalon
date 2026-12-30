@@ -11,6 +11,7 @@ Works on a computer (keyboard and mouse) and on a phone in landscape (touch cont
 - `public/` is the whole game: static files, no build step. ES modules and an import map, with
   [three.js](https://threejs.org) vendored in `public/vendor/`. Serve the folder with any static web server.
 - `tools/` holds the scripts that build the models (Blender), fetch textures, and test the game headless.
+- `public/assets/sounds/` holds the recorded sounds and the two scores. They were made with an AI sound generator from the descriptions in `tools/sounds.mjs` (`tools/sound-gen.mjs` asks for them, `tools/sound-build.mjs` cuts and encodes them). Without them the game synthesises every sound itself.
 
 ## Deploying
 
