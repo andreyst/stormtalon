@@ -6,6 +6,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      fail_first:
+        description: Make the first deploy attempt miss its files, to test the retries
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,17 +21,45 @@ concurrency:
   group: pages
   cancel-in-progress: true
 
+env:
+  # A re-run uploads the site again. Naming the upload after the attempt keeps the deploy step from
+  # finding two uploads with one name and refusing both.
+  SITE: github-pages-${{ github.run_attempt }}
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.first.outputs.page_url || steps.second.outputs.page_url || steps.third.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
           path: public
-      - id: deployment
+          name: ${{ env.SITE }}
+
+      # GitHub can take several seconds to list an upload it has just stored, and the deploy step
+      # gives up if its one lookup comes back empty (actions/deploy-pages#451). So try up to three
+      # times, waiting longer each time.
+      - id: first
         uses: actions/deploy-pages@v4
+        continue-on-error: true
+        with:
+          artifact_name: ${{ inputs.fail_first && 'not-uploaded' || env.SITE }}
+      - if: steps.first.outcome == 'failure'
+        run: sleep 10
+      - id: second
+        if: steps.first.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+        with:
+          artifact_name: ${{ env.SITE }}
+      - if: steps.second.outcome == 'failure'
+        run: sleep 45
+      - id: third
+        if: steps.second.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ env.SITE }}
