@@ -97,18 +97,21 @@ export const MISSIONS = [
       for (const sp of [...near(P.east).slice(0, 2), ...near(P.north).slice(0, 2)]) g.spawn('tank', ALLY, sp.x, sp.z, 1, { tag: 'guard', post: { x: sp.x, z: sp.z, leash: 55 } });
       hold(g, ALLY, P.east, 2, 'picket'); hold(g, ALLY, P.north, 2, 'picket');
       hold(g, CONCORD, P.beach, 2, 'sparrow');
+      // Pace: with nobody flying the Concord must win, and soon, or the pilot's part is moot. Measured over
+      // seven runs (tools/front-test.js): a shore lost in the first 90 s, armour in the streets from about
+      // 2 min, the first home burning at 3 to 4 min, the hall down at 4.5 to 5.5 min.
       // The Concord's armour: out of Sparrow's gate, down to the water, across, and up the road to town.
       const wave = (side, n, from = null) => g.spawn('tank', CONCORD, from ? from.x : gate.x + (side === 'east' ? 50 : -50), from ? from.z : gate.z, n,
         { tag: 'wave', swim: true, spread: 34, goal: from ? P[side] : side === 'east' ? P.beach : west, route: from ? [T] : [P[side], T] });
-      wave('east', 3, { x: 420, z: 1560 }); wave('north', 2, { x: -330, z: 1400 });      // the first of them are already in the water
-      B.flow({ first: 70, every: 80, when: () => yard.alive, send: (_, k) => {
+      wave('east', 4, { x: 420, z: 1560 }); wave('north', 3, { x: -330, z: 1400 });      // the first of them are already in the water
+      B.flow({ first: 55, every: 55, when: () => yard.alive, send: (_, k) => {
         // With its radar up, Sparrow sees which shore is the weaker and lands there.
         const e = P.east.side === ALLY ? P.east.ally : -1, n = P.north.side === ALLY ? P.north.ally : -1;
-        const side = v.radar.alive && e !== n ? (e < n ? 'east' : 'north') : k % 2 ? 'north' : 'east', count = Math.min(6, 3 + (k >> 1));
+        const side = v.radar.alive && e !== n ? (e < n ? 'east' : 'north') : k % 2 ? 'north' : 'east', count = Math.min(6, 4 + (k >> 1));
         wave(side, count);
         g.chat(D, `Armour leaving Sparrow for the ${side} shore. ${['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six'][count]} hulls going into the water.`);
       } });
-      B.flow({ first: 105, every: 120, when: () => hangar.alive, send: () => {
+      B.flow({ first: 90, every: 100, when: () => hangar.alive, send: () => {
         g.spawn('gunship', CONCORD, hangar.pos.x, hangar.pos.z, 2, { tag: 'wave', goal: 'town', alt: 70 });
         g.chat(D, 'Gunships lifting from Sparrow\'s hangar. They will be over the town in a minute.');
       } });
@@ -118,7 +121,7 @@ export const MISSIONS = [
         g.chat(M_, k ? 'More of ours going across to Sparrow.' : 'Assault force is in the water for Sparrow Beach. Five crews. Its guns will be waiting for them.');
       } });
       // And the town's militia, to whichever shore is thinnest.
-      B.flow({ first: 115, every: 100, when: () => hall.alive && g.alive('guard') + g.alive('picket') < 9, send: () => {
+      B.flow({ first: 130, every: 130, when: () => hall.alive && g.alive('guard') + g.alive('picket') < 7, send: () => {
         const to = [P.east, P.north].filter((p) => p.side === ALLY).sort((a, b) => a.ally - b.ally)[0];
         if (to) hold(g, ALLY, to, 2, 'picket', { from: { x: T.x, z: T.z - 60 } });
         else g.spawn('tank', ALLY, T.x, T.z - 60, 2, { tag: 'guard', post: { x: T.x, z: T.z - 60, leash: 80 } });
@@ -162,7 +165,7 @@ export const MISSIONS = [
         text: 'Destroy Sparrow\'s headquarters. Keep Port Haven standing.',
         start(g) {
           g.say(A, 'Talon, Arlen. Press E to unfold and fly, E again to come down on your feet. Guns on the left button, the mortar on the right.');
-          g.say(A, 'Concord armour is in the strait, swimming for both our shores. The pickets will hold what they can.');
+          g.say(A, 'Concord armour is in the strait, swimming for both our shores. The pickets are outnumbered. Without you they will not hold.');
           g.at(26, () => g.say(D, 'Sparrow feeds all of this. Its landing yard sends the armour and its hangar the gunships. Burn either one and that tap is shut.'));
           g.at(40, () => g.say(D, 'Or go straight for the headquarters and end it, if the town can last that long. Your call, Talon.'));
           g.at(150, () => g.say(D, 'Flak hits what flies and their tanks hit what walks. Walls stop shells: on foot, keep a building between you and their guns.'));
